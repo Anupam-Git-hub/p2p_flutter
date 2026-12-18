@@ -197,7 +197,7 @@ class _FileShareTabState extends State<FileShareTab> {
                 const SizedBox(height: 10),
                 if (c.peers.isNotEmpty)
                   DropdownButtonFormField<String>(
-                    value: c.peers.containsKey(_targetPeerOrRoom)
+                    initialValue: c.peers.containsKey(_targetPeerOrRoom)
                         ? _targetPeerOrRoom
                         : 'room',
                     decoration: const InputDecoration(labelText: 'Send To'),
