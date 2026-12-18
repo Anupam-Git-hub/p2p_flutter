@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:mqtt_client/mqtt_client.dart';
 import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../models/p2p_models.dart';
@@ -17,7 +18,7 @@ class _BrokerConfig {
   const _BrokerConfig(this.name, this.wsUrl, this.port);
 }
 
-/// Manages all 5 signaling modes:
+/// Wire-compatible signaling across all 5 modes:
 /// 1) cf       - Cloudflare Encrypted WebSocket (`p2p-signal.anupampanigrahisupernova.workers.dev`)
 /// 2) nearby   - Offline Bluetooth / Wi-Fi Direct / Hotspot / Same-Wi-Fi LAN
 /// 3) manual   - QR / Copy-Paste SDP
@@ -25,6 +26,7 @@ class _BrokerConfig {
 /// 5) mqtt     - 3 legacy open WSS MQTT brokers
 class SignalingService {
   static const String _cfHost = 'p2p-signal.anupampanigrahisupernova.workers.dev';
+  static const String _cfAppKey = String.fromEnvironment('CF_APP_KEY');
   static const List<_BrokerConfig> _brokers = [
     _BrokerConfig('EMQX', 'wss://broker.emqx.io/mqtt', 8084),
     _BrokerConfig('HiveMQ', 'wss://broker.hivemq.com/mqtt', 8884),
@@ -53,6 +55,7 @@ class SignalingService {
   String status = 'idle'; // idle, connecting, connected, error
   String? statusDetail;
 
+  void Function(String newSelfId)? onSelfIdAssigned;
   void Function(String peerId, String name, String via, PeerTransportType transport)?
       onPeerSeen;
   void Function(String peerId)? onPeerLeft;
@@ -71,14 +74,14 @@ class SignalingService {
     _mode = mode;
     _myPeerId = myPeerId;
     _myName = myName;
-    _room = room;
+    _room = CryptoService.sanitizeRoomName(room);
     _seenMids.clear();
 
     if (mode.requiresCrypto) {
       status = 'connecting';
       statusDetail = 'Deriving room encryption key...';
       onStatusChanged?.call();
-      _crypto = await CryptoService.deriveRoomKeys(room, passphrase);
+      _crypto = await CryptoService.deriveRoomKeys(_room, passphrase);
     } else {
       _crypto = null;
     }
@@ -97,7 +100,7 @@ class SignalingService {
       await nearby.start(
         myPeerId: _myPeerId,
         myName: _myName,
-        roomName: _room.isEmpty ? 'nearby-open' : _room,
+        roomName: _room,
       );
       status = 'connected';
       statusDetail = 'Nearby Radar active (Bluetooth · Wi-Fi · Hotspot)';
@@ -140,8 +143,16 @@ class SignalingService {
 
     final uri = Uri.parse('wss://$_cfHost/ws/${_crypto!.roomHash}');
     try {
-      _cfSocket = WebSocketChannel.connect(uri);
-      _cfSub = _cfSocket!.stream.listen(
+      final headers = <String, dynamic>{
+        'User-Agent': 'P2PRoom-Android/1.0',
+        if (_cfAppKey.isNotEmpty) 'X-App-Key': _cfAppKey,
+      };
+      final channel = IOWebSocketChannel.connect(
+        uri,
+        headers: headers,
+      );
+      _cfSocket = channel;
+      _cfSub = channel.stream.listen(
         (raw) => _handleCfMessage(raw),
         onDone: () {
           _cfPingTimer?.cancel();
@@ -149,33 +160,31 @@ class SignalingService {
             status = 'connecting';
             statusDetail = 'Reconnecting to Cloudflare Relay...';
             onStatusChanged?.call();
+            _cfReconnectTimer?.cancel();
             _cfReconnectTimer = Timer(const Duration(seconds: 3), _connectCloudflare);
           }
         },
-        onError: (_) {
+        onError: (err) {
+          _cfPingTimer?.cancel();
           status = 'error';
-          statusDetail = 'Cloudflare relay unreachable (check internet or try Nearby/MQTT)';
+          statusDetail = 'Cloudflare relay error ($err)';
           onStatusChanged?.call();
         },
       );
 
-      final helloEnc = CryptoService.encryptJson(_crypto!.aesKey, {
-        'type': 'hello',
-        'id': _myPeerId,
-        'name': _myName,
-      });
-
-      _cfSocket!.sink.add(jsonEncode({
-        'type': 'join',
-        'id': _myPeerId,
-        'hello': helloEnc,
+      unawaited(channel.ready.then((_) {
+        // HTML sends plain string "ping" every 25s once socket is open
+        _cfPingTimer?.cancel();
+        _cfPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+          try {
+            _cfSocket?.sink.add('ping');
+          } catch (_) {}
+        });
+      }).catchError((err) {
+        status = 'error';
+        statusDetail = 'Cloudflare handshake failed ($err)';
+        onStatusChanged?.call();
       }));
-
-      _cfPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-        try {
-          _cfSocket?.sink.add(jsonEncode({'type': 'ping'}));
-        } catch (_) {}
-      });
     } catch (e) {
       status = 'error';
       statusDetail = 'WebSocket error: $e';
@@ -183,31 +192,66 @@ class SignalingService {
     }
   }
 
+  void _sendCfHello({String? toPeerId}) {
+    if (_cfSocket == null || _crypto == null) return;
+    final enc = CryptoService.encryptJson(_crypto!.aesKey, {
+      'type': 'hello',
+      'name': _myName.isEmpty ? 'Guest' : _myName,
+    });
+    if (toPeerId != null) {
+      _cfSocket!.sink.add(jsonEncode({
+        'type': 'signal',
+        'to': toPeerId,
+        'payload': enc,
+      }));
+    } else {
+      _cfSocket!.sink.add(jsonEncode({
+        'type': 'broadcast',
+        'payload': enc,
+      }));
+    }
+  }
+
   void _handleCfMessage(dynamic raw) {
     if (raw is! String || _crypto == null) return;
+    if (raw == 'pong') return;
+
     try {
       final msg = jsonDecode(raw);
       if (msg is! Map<String, dynamic>) return;
       final type = msg['type'];
-      if (type == 'pong') return;
 
-      if (type == 'welcome') {
+      // Cloudflare Worker assigns our peer ID inside welcome:
+      // { type: 'welcome', id: '<id>', peers: ['id1', 'id2', ...] }
+      if (type == 'welcome' && msg['id'] is String) {
+        final assignedId = (msg['id'] as String).trim();
+        if (assignedId.isNotEmpty && assignedId != _myPeerId) {
+          _myPeerId = assignedId;
+          onSelfIdAssigned?.call(assignedId);
+        }
         status = 'connected';
         statusDetail = 'Encrypted Cloudflare Relay connected';
         onStatusChanged?.call();
+
+        // Broadcast our encrypted display name hello to everyone in the room
+        _sendCfHello();
+
         final peers = msg['peers'];
         if (peers is List) {
           for (final p in peers) {
-            if (p is Map<String, dynamic> &&
-                p['id'] is String &&
-                p['hello'] is String) {
+            if (p is String && p.isNotEmpty && p != _myPeerId) {
+              onPeerSeen?.call(
+                p,
+                'Connecting…',
+                'Cloudflare WS',
+                PeerTransportType.webrtcInternet,
+              );
+            } else if (p is Map<String, dynamic> && p['id'] is String) {
               final pid = p['id'] as String;
-              if (pid == _myPeerId) continue;
-              final dec = CryptoService.decryptJson(_crypto!.aesKey, p['hello'] as String);
-              if (dec != null && dec['type'] == 'hello') {
+              if (pid != _myPeerId) {
                 onPeerSeen?.call(
                   pid,
-                  (dec['name'] as String?) ?? 'Guest',
+                  'Connecting…',
                   'Cloudflare WS',
                   PeerTransportType.webrtcInternet,
                 );
@@ -217,32 +261,29 @@ class SignalingService {
         }
       } else if (type == 'peer-joined' && msg['id'] is String) {
         final pid = msg['id'] as String;
-        if (pid == _myPeerId) return;
-        final hello = msg['hello'];
-        if (hello is String) {
-          final dec = CryptoService.decryptJson(_crypto!.aesKey, hello);
-          if (dec != null && dec['type'] == 'hello') {
-            onPeerSeen?.call(
-              pid,
-              (dec['name'] as String?) ?? 'Guest',
-              'Cloudflare WS',
-              PeerTransportType.webrtcInternet,
-            );
-          }
-        }
+        if (pid.isEmpty || pid == _myPeerId) return;
+        onPeerSeen?.call(
+          pid,
+          'Connecting…',
+          'Cloudflare WS',
+          PeerTransportType.webrtcInternet,
+        );
+        _sendCfHello(toPeerId: pid);
       } else if (type == 'peer-left' && msg['id'] is String) {
         onPeerLeft?.call(msg['id'] as String);
       } else if ((type == 'signal' || type == 'broadcast') &&
           msg['from'] is String &&
           msg['payload'] is String) {
         final from = msg['from'] as String;
-        if (from == _myPeerId) return;
+        if (from.isEmpty || from == _myPeerId) return;
         final dec = CryptoService.decryptJson(_crypto!.aesKey, msg['payload'] as String);
         if (dec == null) return;
         if (dec['type'] == 'hello') {
           onPeerSeen?.call(
             from,
-            (dec['name'] as String?) ?? 'Guest',
+            (dec['name'] as String?)?.trim().isNotEmpty == true
+                ? (dec['name'] as String).trim()
+                : 'Guest',
             'Cloudflare WS',
             PeerTransportType.webrtcInternet,
           );
@@ -315,7 +356,8 @@ class SignalingService {
   }
 
   void _publishMqttPresence() {
-    final msg = {'type': 'hello', 'id': _myPeerId, 'name': _myName};
+    // HTML ro() sends type: 'alive'
+    final msg = {'type': 'alive', 'id': _myPeerId, 'name': _myName};
     _publishMqtt('$_mqttPrefix/presence', msg);
   }
 
@@ -358,7 +400,7 @@ class SignalingService {
         if (pid is! String || pid == _myPeerId) return;
         if (inner['type'] == 'leave') {
           onPeerLeft?.call(pid);
-        } else if (inner['type'] == 'hello') {
+        } else if (inner['type'] == 'alive' || inner['type'] == 'hello') {
           onPeerSeen?.call(
             pid,
             (inner['name'] as String?) ?? 'Guest',
@@ -381,9 +423,18 @@ class SignalingService {
     } catch (_) {}
   }
 
-  /// Sends a WebRTC signaling message (offer, answer, candidate) to a target peer
-  /// over whichever signaling channel is active (Cloudflare WS, MQTT, Nearby LAN/BT).
   Future<void> sendSignal(String targetPeerId, Map<String, dynamic> body) async {
+    if (_mode == SignalingMode.cf && _cfSocket != null && _crypto != null) {
+      // HTML sends signal payload directly encrypted without extra 'mid' needed on CF
+      final enc = CryptoService.encryptJson(_crypto!.aesKey, body);
+      _cfSocket!.sink.add(jsonEncode({
+        'type': 'signal',
+        'to': targetPeerId,
+        'payload': enc,
+      }));
+      return;
+    }
+
     final full = {
       ...body,
       'from': _myPeerId,
@@ -391,14 +442,7 @@ class SignalingService {
       'mid': _uuid.v4(),
     };
 
-    if (_mode == SignalingMode.cf && _cfSocket != null && _crypto != null) {
-      final enc = CryptoService.encryptJson(_crypto!.aesKey, full);
-      _cfSocket!.sink.add(jsonEncode({
-        'type': 'signal',
-        'to': targetPeerId,
-        'payload': enc,
-      }));
-    } else if (_mode == SignalingMode.mqttEnc || _mode == SignalingMode.mqtt) {
+    if (_mode == SignalingMode.mqttEnc || _mode == SignalingMode.mqtt) {
       _publishMqtt('$_mqttPrefix/signal/$targetPeerId', full);
     } else if (_mode == SignalingMode.nearby) {
       await nearby.sendJsonToPeer(targetPeerId, full);

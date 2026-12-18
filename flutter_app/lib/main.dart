@@ -31,9 +31,19 @@ class _P2pRoomAppState extends State<P2pRoomApp> {
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
           themeMode: _controller.darkMode ? ThemeMode.dark : ThemeMode.light,
-          home: _controller.inRoom
-              ? RoomShellScreen(controller: _controller)
-              : LobbyScreen(controller: _controller),
+          home: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            child: _controller.inRoom
+                ? RoomShellScreen(
+                    key: const ValueKey('room'),
+                    controller: _controller,
+                  )
+                : LobbyScreen(
+                    key: const ValueKey('lobby'),
+                    controller: _controller,
+                  ),
+          ),
         );
       },
     );

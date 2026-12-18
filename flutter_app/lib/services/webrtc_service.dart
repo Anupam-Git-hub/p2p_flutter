@@ -15,6 +15,7 @@ class _RtcPeerSession {
   RTCDataChannel? chatDc;
   RTCDataChannel? fileDc;
   bool makingOffer = false;
+  bool needsNegotiation = false;
   bool ignoreOffer = false;
   bool isSettingRemoteAnswerPending = false;
   final List<RTCIceCandidate> pendingIce = [];
@@ -174,10 +175,6 @@ class WebRtcService {
       onRemoteStreamChanged?.call(peerId, null);
     };
 
-    pc.onRenegotiationNeeded = () async {
-      await _negotiateWithPeer(session);
-    };
-
     pc.onDataChannel = (dc) {
       _wireDataChannel(session, dc);
     };
@@ -194,7 +191,13 @@ class WebRtcService {
         RTCDataChannelInit()..ordered = true,
       );
       _wireDataChannel(session, fileDc);
+    }
 
+    pc.onRenegotiationNeeded = () async {
+      await _negotiateWithPeer(session);
+    };
+
+    if (initiator) {
       await _negotiateWithPeer(session);
     }
   }
@@ -293,13 +296,25 @@ class WebRtcService {
   }
 
   Future<void> _negotiateWithPeer(_RtcPeerSession session) async {
+    if (session.makingOffer) {
+      session.needsNegotiation = true;
+      return;
+    }
+    final state = session.pc.signalingState;
+    if (state != null && state != RTCSignalingState.RTCSignalingStateStable) {
+      session.needsNegotiation = true;
+      return;
+    }
+    session.needsNegotiation = false;
     try {
       session.makingOffer = true;
       final offer = await session.pc.createOffer();
       await session.pc.setLocalDescription(offer);
       final desc = await session.pc.getLocalDescription();
-      if (desc != null) {
-        final payload = {'type': 'offer', 'sdp': desc.toMap()};
+      final sdpText = desc?.sdp ?? offer.sdp;
+      if (sdpText != null && sdpText.isNotEmpty) {
+        // HTML wire format: { type: 'offer', sdp: '<sdp string>' }
+        final payload = {'type': 'offer', 'sdp': sdpText};
         if (isPeerDataOpen(session.peerId)) {
           sendChatJson(session.peerId, {'type': 'rtc-signal', 'payload': payload});
         } else {
@@ -317,26 +332,41 @@ class WebRtcService {
     final session = _sessions[peerId];
     if (session == null) return;
 
-    final type = msg['type'];
+    final type = msg['type'] as String?;
     final polite = myPeerId.compareTo(peerId) < 0;
 
     if (type == 'offer' || type == 'answer') {
-      final sdpMap = msg['sdp'];
-      if (sdpMap is! Map<String, dynamic>) return;
-      final desc = RTCSessionDescription(
-        sdpMap['sdp'] as String?,
-        sdpMap['type'] as String? ?? type as String?,
-      );
+      final rawSdp = msg['sdp'];
+      String? sdpText;
+      if (rawSdp is String) {
+        sdpText = rawSdp;
+      } else if (rawSdp is Map<String, dynamic>) {
+        sdpText = rawSdp['sdp'] as String?;
+      }
+      if (sdpText == null || sdpText.isEmpty) return;
 
+      final desc = RTCSessionDescription(sdpText, type);
       final sigState = session.pc.signalingState;
       final readyForOffer = !session.makingOffer &&
-          (sigState == RTCSignalingState.RTCSignalingStateStable ||
+          (sigState == null ||
+              sigState == RTCSignalingState.RTCSignalingStateStable ||
               session.isSettingRemoteAnswerPending);
       final offerCollision = type == 'offer' && !readyForOffer;
       session.ignoreOffer = !polite && offerCollision;
       if (session.ignoreOffer) return;
+      if (type == 'answer' &&
+          sigState != RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        return;
+      }
 
       session.isSettingRemoteAnswerPending = type == 'answer';
+      try {
+        if (offerCollision &&
+            sigState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+          await session.pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
+        }
+      } catch (_) {}
+
       await session.pc.setRemoteDescription(desc);
       session.isSettingRemoteAnswerPending = false;
 
@@ -344,8 +374,9 @@ class WebRtcService {
         final answer = await session.pc.createAnswer();
         await session.pc.setLocalDescription(answer);
         final local = await session.pc.getLocalDescription();
-        if (local != null) {
-          final payload = {'type': 'answer', 'sdp': local.toMap()};
+        final ansSdp = local?.sdp ?? answer.sdp;
+        if (ansSdp != null && ansSdp.isNotEmpty) {
+          final payload = {'type': 'answer', 'sdp': ansSdp};
           if (isPeerDataOpen(peerId)) {
             sendChatJson(peerId, {'type': 'rtc-signal', 'payload': payload});
           } else {
@@ -358,6 +389,10 @@ class WebRtcService {
         await session.pc.addCandidate(c);
       }
       session.pendingIce.clear();
+      if (session.needsNegotiation &&
+          session.pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+        unawaited(_negotiateWithPeer(session));
+      }
     } else if (type == 'candidate') {
       if (session.ignoreOffer) return;
       final cmap = msg['candidate'];
@@ -365,7 +400,7 @@ class WebRtcService {
       final cand = RTCIceCandidate(
         cmap['candidate'] as String?,
         cmap['sdpMid'] as String?,
-        cmap['sdpMLineIndex'] as int?,
+        (cmap['sdpMLineIndex'] as num?)?.toInt(),
       );
       final remoteDesc = await session.pc.getRemoteDescription();
       if (remoteDesc == null) {

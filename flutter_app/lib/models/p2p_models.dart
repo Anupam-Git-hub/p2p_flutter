@@ -43,45 +43,45 @@ extension SignalingModeX on SignalingMode {
   String get title {
     switch (this) {
       case SignalingMode.cf:
-        return 'Cloudflare Relay (Internet)';
+        return "Anupam's Cloudflare WebSocket Server";
+      case SignalingMode.manual:
+        return 'Manual Copy-Paste / QR';
+      case SignalingMode.mqttEnc:
+        return 'Public Brokers (Encrypted)';
+      case SignalingMode.mqtt:
+        return 'Default Public Brokers (Legacy)';
       case SignalingMode.nearby:
         return 'Nearby Offline (Bluetooth · Wi-Fi · Hotspot)';
-      case SignalingMode.manual:
-        return 'Manual QR / Copy-Paste';
-      case SignalingMode.mqttEnc:
-        return 'Public MQTT Brokers (Encrypted)';
-      case SignalingMode.mqtt:
-        return 'Legacy Public MQTT (Open)';
     }
   }
 
   String get subtitle {
     switch (this) {
       case SignalingMode.cf:
-        return 'Fast encrypted internet WebSocket signaling · Web-compatible';
-      case SignalingMode.nearby:
-        return 'Zero internet needed · Bluetooth, Wi-Fi Direct, Hotspot & LAN';
+        return 'Encrypted WebSocket signaling · Browser & App compatible';
       case SignalingMode.manual:
-        return 'Pair directly via QR scan or invite code · No server';
+        return 'Pair via link, code, or QR — no server contacted';
       case SignalingMode.mqttEnc:
-        return 'EMQX · HiveMQ · Mosquitto encrypted backup';
+        return 'EMQX · HiveMQ · Mosquitto encrypted handshakes';
       case SignalingMode.mqtt:
-        return 'Unencrypted legacy compatibility mode';
+        return 'Open MQTT for legacy compatibility';
+      case SignalingMode.nearby:
+        return 'Zero internet needed · Bluetooth, Wi-Fi Direct & Hotspot';
     }
   }
 
   String get badge {
     switch (this) {
       case SignalingMode.cf:
-        return 'Best Internet';
-      case SignalingMode.nearby:
-        return 'Offline Nearby';
+        return '#1 · Best';
       case SignalingMode.manual:
-        return 'High Privacy';
+        return '#2 · High privacy';
       case SignalingMode.mqttEnc:
-        return 'Backup';
+        return '#3 · Good';
       case SignalingMode.mqtt:
-        return 'Legacy';
+        return '#4 · Legacy';
+      case SignalingMode.nearby:
+        return '#5 · Offline';
     }
   }
 

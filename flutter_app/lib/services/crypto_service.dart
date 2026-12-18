@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -16,13 +17,65 @@ class RoomCryptoKeys {
   });
 }
 
-/// Wire-compatible cryptography & manual SDP compression matching
-/// p2p-room_updateddownl_c5cd688e.html byte-for-byte.
+/// Wire-compatible cryptography, room naming, and manual SDP compression
+/// matching p2p-room_updateddownl_c5cd688e.html byte-for-byte.
 class CryptoService {
+  static const String defaultRoom = 'p2p-mesh-demo-room-94821';
   static const int _pbkdf2Iterations = 100000;
   static const int _ivLength = 12;
   static const int _maxEncryptedChars = 48000;
   static final Random _rng = Random.secure();
+
+  /// Exact cycling display-name examples (`gn`) from the HTML file.
+  static const List<String> exampleDisplayNames = [
+    'e.g. Ranchhoddas Shamaldas Chanchad',
+    'e.g. Pushpa Raj',
+    'e.g. Bareilly Ki Barfi',
+    'e.g. Baburao Ganpatrao Apte',
+    'e.g. Kill Bill Pandey',
+    'e.g. Lucknow Ki Lassi',
+    'e.g. Pandit Gangadhar Vidyadhar Mayadhar Omkarnath Shastri',
+  ];
+
+  static const List<String> _adj = [
+    'calm', 'amber', 'crisp', 'north', 'slate', 'clear', 'cedar', 'quiet',
+    'lunar', 'silver', 'bright', 'coral', 'maple', 'river', 'frost', 'swift',
+  ];
+  static const List<String> _noun = [
+    'harbor', 'studio', 'mesa', 'bridge', 'cove', 'summit', 'field', 'orbit',
+    'meadow', 'ridge', 'beacon', 'grove', 'delta', 'plaza', 'pine', 'haven',
+  ];
+  static const String _passAlphabet =
+      'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  /// Matches HTML `En(e)`: trims, lowercases, replaces invalid chars with '-', collapses '--', max 48 chars.
+  static String sanitizeRoomName(String raw) {
+    final normalized = raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_-]'), '-')
+        .replaceAll(RegExp(r'-+'), '-');
+    if (normalized.isEmpty) return defaultRoom;
+    return normalized.length > 48 ? normalized.substring(0, 48) : normalized;
+  }
+
+  /// Matches HTML `ar()`
+  static String generateRandomRoom() {
+    final a = _adj[_rng.nextInt(_adj.length)];
+    final n = _noun[_rng.nextInt(_noun.length)];
+    final hex = List.generate(4, (_) => _rng.nextInt(16).toRadixString(16)).join();
+    return '$a-$n-$hex';
+  }
+
+  /// Matches HTML `or()`
+  static String generateRandomPassphrase() {
+    final chars = List.generate(
+      16,
+      (_) => _passAlphabet[_rng.nextInt(_passAlphabet.length)],
+    );
+    return '${chars.sublist(0, 4).join()}-${chars.sublist(4, 8).join()}-'
+        '${chars.sublist(8, 12).join()}-${chars.sublist(12, 16).join()}';
+  }
 
   static Uint8List _randomBytes(int length) {
     final out = Uint8List(length);
@@ -32,26 +85,32 @@ class CryptoService {
     return out;
   }
 
-  /// Derives {roomHash, aesKey} identically to WebCrypto PBKDF2-SHA256:
-  /// password = "${room}\0${passphrase.trim()}"
-  /// salt     = "p2p-room-v1:salt:${room}"
-  /// 512 bits -> first 32 bytes SHA-256 hex = roomHash; next 32 bytes = AES-256-GCM key.
+  /// Derives {roomHash, aesKey} off the UI thread using Isolate.run so Android 12
+  /// never freezes / triggers ANR during 100,000 PBKDF2-SHA256 iterations.
   static Future<RoomCryptoKeys> deriveRoomKeys(
     String room,
     String passphrase,
-  ) async {
-    final passwordBytes = utf8.encode('$room\u0000${passphrase.trim()}');
-    final saltBytes = utf8.encode('p2p-room-v1:salt:$room');
+  ) {
+    final cleanRoom = sanitizeRoomName(room);
+    final cleanPass = passphrase.trim();
+    return Isolate.run(() {
+      final passwordBytes = utf8.encode('$cleanRoom\u0000$cleanPass');
+      final saltBytes = utf8.encode('p2p-room-v1:salt:$cleanRoom');
 
-    final derivator = PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
-      ..init(Pbkdf2Parameters(Uint8List.fromList(saltBytes), _pbkdf2Iterations, 64));
+      final derivator = PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
+        ..init(Pbkdf2Parameters(
+          Uint8List.fromList(saltBytes),
+          _pbkdf2Iterations,
+          64,
+        ));
 
-    final derived = derivator.process(Uint8List.fromList(passwordBytes));
-    final roomPreimage = derived.sublist(0, 32);
-    final aesKey = Uint8List.fromList(derived.sublist(32, 64));
+      final derived = derivator.process(Uint8List.fromList(passwordBytes));
+      final roomPreimage = derived.sublist(0, 32);
+      final aesKey = Uint8List.fromList(derived.sublist(32, 64));
 
-    final digest = std_crypto.sha256.convert(roomPreimage);
-    return RoomCryptoKeys(roomHash: digest.toString(), aesKey: aesKey);
+      final digest = std_crypto.sha256.convert(roomPreimage);
+      return RoomCryptoKeys(roomHash: digest.toString(), aesKey: aesKey);
+    });
   }
 
   static String encryptJson(Uint8List aesKey, Map<String, dynamic> payload) {
@@ -76,7 +135,7 @@ class CryptoService {
     if (encoded.isEmpty || encoded.length > _maxEncryptedChars) return null;
     try {
       final raw = base64Decode(encoded);
-      if (raw.length < 28) return null; // 12 IV + >=16 tag
+      if (raw.length < 28) return null;
       final iv = raw.sublist(0, _ivLength);
       final cipherBytes = raw.sublist(_ivLength);
 
@@ -110,7 +169,6 @@ class CryptoService {
     String text = rawInput.trim();
     if (text.isEmpty) return null;
 
-    // Extract fragment if pasted as full #offer= or #answer= URL
     if (text.contains('#offer=')) {
       text = text.split('#offer=').last.split('&').first;
     } else if (text.contains('#answer=')) {
@@ -125,7 +183,6 @@ class CryptoService {
       } else if (text.startsWith('r.')) {
         jsonBytes = _fromUrlBase64(text.substring(2));
       } else {
-        // Fallback plain JSON
         final parsed = jsonDecode(text);
         return parsed is Map<String, dynamic> ? parsed : null;
       }

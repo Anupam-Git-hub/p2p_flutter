@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
+import '../../services/crypto_service.dart';
 import '../tabs/call_tab.dart';
 import '../tabs/chat_tab.dart';
 import '../tabs/file_share_tab.dart';
@@ -13,6 +15,17 @@ class RoomShellScreen extends StatelessWidget {
   final AppController controller;
   const RoomShellScreen({super.key, required this.controller});
 
+  void _copyRoomLink() {
+    final m = controller.signalingMode.id;
+    final r = Uri.encodeComponent(controller.roomName);
+    final k = controller.passphrase.trim();
+    final hash = k.isNotEmpty && controller.signalingMode.requiresCrypto
+        ? 'm=$m&room=$r&k=${Uri.encodeComponent(k)}'
+        : 'm=$m&room=$r';
+    Clipboard.setData(ClipboardData(text: '#$hash'));
+    controller.showToast('Copied room link parameters (#$hash)');
+  }
+
   void _openInspector(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -21,21 +34,32 @@ class RoomShellScreen extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
-            const Text(
-              'Connection Inspector',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Connection Inspector',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _copyRoomLink,
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('Copy Invite'),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Text('Mode: ${controller.signalingMode.title}'),
-            Text('Status: ${controller.signaling.statusDetail ?? controller.signaling.status}'),
-            Text('Room: ${controller.roomName}'),
+            Text(
+                'Status: ${controller.signaling.statusDetail ?? controller.signaling.status}'),
+            Text('Room: ${CryptoService.sanitizeRoomName(controller.roomName)}'),
             Text('Your Peer ID: ${controller.myPeerId}'),
             const Divider(height: 22),
             Text('Connected Peers (${controller.peers.length})',
                 style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
-            if (controller.peers.isEmpty)
-              const Text('No peers yet.'),
+            if (controller.peers.isEmpty) const Text('No peers yet.'),
             ...controller.peers.values.map((p) => ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(p.name),
@@ -72,7 +96,7 @@ class RoomShellScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 12,
+        titleSpacing: 14,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -80,7 +104,7 @@ class RoomShellScreen extends StatelessWidget {
               c.signalingMode == SignalingMode.nearby
                   ? 'Nearby Share & Room'
                   : c.roomName,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
             ),
             Text(
               '${c.signalingMode.badge} · ${c.peers.length} peer(s)',
@@ -89,6 +113,11 @@ class RoomShellScreen extends StatelessWidget {
           ],
         ),
         actions: [
+          IconButton(
+            onPressed: _copyRoomLink,
+            icon: const Icon(Icons.share_outlined),
+            tooltip: 'Copy Room Invite',
+          ),
           IconButton(
             onPressed: () => _openQrPairing(context),
             icon: const Icon(Icons.qr_code_2),
@@ -112,7 +141,6 @@ class RoomShellScreen extends StatelessWidget {
       ),
       body: Column(
         children: [
-          // Incoming Call Ring Banner
           if (c.incomingCall != null)
             MaterialBanner(
               content: Text(
@@ -132,19 +160,33 @@ class RoomShellScreen extends StatelessWidget {
               ],
             ),
 
-          // Toast Bar
           if (c.toasts.isNotEmpty)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              color: Theme.of(context)
+                  .colorScheme
+                  .secondary
+                  .withValues(alpha: 0.14),
               child: Text(
                 c.toasts.last,
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                style:
+                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
               ),
             ),
 
-          Expanded(child: pages[c.activeTabIndex]),
+          Expanded(
+            child: RepaintBoundary(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(
+                  key: ValueKey<int>(c.activeTabIndex),
+                  child: pages[c.activeTabIndex],
+                ),
+              ),
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(

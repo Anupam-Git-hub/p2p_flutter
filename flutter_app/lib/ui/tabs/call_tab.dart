@@ -29,16 +29,21 @@ class _CallTabState extends State<CallTab> {
   }
 
   Future<void> _syncStreams() async {
+    bool changed = false;
     final activeLocal = widget.controller.webrtc.isScreenSharing
         ? widget.controller.webrtc.screenStream
         : widget.controller.webrtc.localStream;
-    _localRenderer.srcObject = activeLocal;
+    if (_localRenderer.srcObject != activeLocal) {
+      _localRenderer.srcObject = activeLocal;
+      changed = true;
+    }
 
     final streams = widget.controller.webrtc.remoteStreams;
     for (final pid in _remoteRenderers.keys.toList()) {
       if (!streams.containsKey(pid)) {
         await _remoteRenderers[pid]?.dispose();
         _remoteRenderers.remove(pid);
+        changed = true;
       }
     }
     for (final entry in streams.entries) {
@@ -47,10 +52,14 @@ class _CallTabState extends State<CallTab> {
         r = RTCVideoRenderer();
         await r.initialize();
         _remoteRenderers[entry.key] = r;
+        changed = true;
       }
-      r.srcObject = entry.value;
+      if (r.srcObject != entry.value) {
+        r.srcObject = entry.value;
+        changed = true;
+      }
     }
-    if (mounted) setState(() {});
+    if (changed && mounted) setState(() {});
   }
 
   @override

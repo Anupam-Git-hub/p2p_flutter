@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/p2p_models.dart';
+import 'crypto_service.dart';
 import 'signaling_service.dart';
 import 'webrtc_service.dart';
 
@@ -27,8 +28,9 @@ class AppController extends ChangeNotifier {
 
   // Preferences & session identity
   String myPeerId = '';
-  String displayName = 'Android User';
-  String roomName = 'p2p-room-demo';
+  String displayName = '';
+  String savedDisplayName = '';
+  String roomName = 'p2p-mesh-demo-room-94821';
   String passphrase = '';
   SignalingMode signalingMode = SignalingMode.cf;
   bool darkMode = true;
@@ -78,7 +80,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    displayName = prefs.getString('displayName') ?? 'Android User';
+    savedDisplayName = prefs.getString('displayName') ?? '';
     darkMode = prefs.getBool('darkMode') ?? true;
     signalingMode = SignalingModeX.fromId(prefs.getString('signalingMode'));
     locationIntervalSec = prefs.getInt('locInterval') ?? 30;
@@ -90,7 +92,10 @@ class AppController extends ChangeNotifier {
 
   Future<void> _savePrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('displayName', displayName);
+    if (displayName.trim().isNotEmpty) {
+      savedDisplayName = displayName.trim();
+      await prefs.setString('displayName', savedDisplayName);
+    }
     await prefs.setBool('darkMode', darkMode);
     await prefs.setString('signalingMode', signalingMode.id);
     await prefs.setInt('locInterval', locationIntervalSec);
@@ -215,6 +220,16 @@ class AppController extends ChangeNotifier {
     };
 
     signaling.onStatusChanged = () => notifyListeners();
+
+    signaling.onSelfIdAssigned = (newId) {
+      final oldId = myPeerId;
+      myPeerId = newId;
+      webrtc.myPeerId = newId;
+      if (oldId != newId && peers.containsKey(oldId)) {
+        peers.remove(oldId);
+      }
+      notifyListeners();
+    };
 
     signaling.onPeerSeen = (peerId, name, via, transport) {
       final existing = peers[peerId];
@@ -375,40 +390,44 @@ class AppController extends ChangeNotifier {
     connecting = true;
     notifyListeners();
 
-    displayName = name.trim().isEmpty ? 'Android User' : name.trim();
-    roomName = room.trim().isEmpty ? 'p2p-room-demo' : room.trim();
-    signalingMode = mode;
-    passphrase = secret;
-    activeTabIndex = initialTab;
-    webrtc.myPeerId = myPeerId;
+    try {
+      displayName = name.trim().isEmpty ? 'Guest' : name.trim();
+      final sanitized = CryptoService.sanitizeRoomName(room);
+      roomName = sanitized;
+      signalingMode = mode;
+      passphrase = secret.trim();
+      activeTabIndex = initialTab;
+      webrtc.myPeerId = myPeerId;
 
-    await _savePrefs();
+      await _savePrefs();
 
-    if (mode == SignalingMode.nearby) {
-      await _requestNearbyPermissions();
+      if (mode == SignalingMode.nearby) {
+        await _requestNearbyPermissions();
+      }
+
+      peers.clear();
+      messages.clear();
+      locationPins.clear();
+
+      await signaling.connect(
+        mode: mode,
+        myPeerId: myPeerId,
+        myName: displayName,
+        room: roomName,
+        passphrase: passphrase,
+      );
+
+      inRoom = true;
+      await _startForegroundService(
+        'P2P Room: $roomName',
+        mode == SignalingMode.nearby
+            ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
+            : 'Encrypted P2P session active',
+      );
+    } finally {
+      connecting = false;
+      notifyListeners();
     }
-
-    peers.clear();
-    messages.clear();
-    locationPins.clear();
-
-    await signaling.connect(
-      mode: mode,
-      myPeerId: myPeerId,
-      myName: displayName,
-      room: roomName,
-      passphrase: passphrase,
-    );
-
-    inRoom = true;
-    connecting = false;
-    await _startForegroundService(
-      'P2P Room: $roomName',
-      mode == SignalingMode.nearby
-          ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
-          : 'Encrypted P2P session active',
-    );
-    notifyListeners();
   }
 
   Future<void> leaveRoom() async {
@@ -1275,11 +1294,13 @@ class AppController extends ChangeNotifier {
       final dir = await getApplicationDocumentsDirectory();
       final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
       if (!await saveDir.exists()) return;
-      final files = saveDir
-          .listSync()
-          .whereType<File>()
-          .toList()
-        ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+      final entities = await saveDir.list().toList();
+      final files = entities.whereType<File>().toList();
+      final stats = <String, DateTime>{};
+      for (final f in files) {
+        stats[f.path] = await f.lastModified();
+      }
+      files.sort((a, b) => stats[b.path]!.compareTo(stats[a.path]!));
       receivedFilePaths
         ..clear()
         ..addAll(files.map((e) => e.path));

@@ -81,8 +81,12 @@ class NearbyTransportService {
     // 1. Start Local Wi-Fi / Hotspot LAN Server + UDP Broadcast Beacon
     await _startLanDiscovery();
 
-    // 2. Start Bluetooth + Wi-Fi Direct Nearby Advertising & Discovery
+    // 2. Start Bluetooth + Wi-Fi Direct Nearby Advertising & Discovery asynchronously
     final advertiseName = '$_myName|$_myPeerId|$_roomTag';
+    unawaited(_startNearbyRadio(advertiseName));
+  }
+
+  Future<void> _startNearbyRadio(String advertiseName) async {
     try {
       await _nearby.startAdvertising(
         advertiseName,
@@ -96,6 +100,7 @@ class NearbyTransportService {
       onStatusLog?.call('Nearby Bluetooth/Wi-Fi Direct advertise note: $e');
     }
 
+    if (!_running) return;
     try {
       await _nearby.startDiscovery(
         advertiseName,

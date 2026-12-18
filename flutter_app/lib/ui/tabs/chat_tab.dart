@@ -169,8 +169,7 @@ class _ChatTabState extends State<ChatTab> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   if (m.mimeType?.startsWith('image/') == true &&
-                                      m.localFilePath != null &&
-                                      File(m.localFilePath!).existsSync())
+                                      m.localFilePath != null)
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 6),
                                       child: ClipRRect(
@@ -179,6 +178,8 @@ class _ChatTabState extends State<ChatTab> {
                                           File(m.localFilePath!),
                                           height: 150,
                                           fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) =>
+                                              const SizedBox.shrink(),
                                         ),
                                       ),
                                     ),
