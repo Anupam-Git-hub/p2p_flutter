@@ -1,0 +1,879 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/p2p_models.dart';
+
+class _RtcPeerSession {
+  final String peerId;
+  final RTCPeerConnection pc;
+  RTCDataChannel? chatDc;
+  RTCDataChannel? fileDc;
+  bool makingOffer = false;
+  bool ignoreOffer = false;
+  bool isSettingRemoteAnswerPending = false;
+  final List<RTCIceCandidate> pendingIce = [];
+
+  _RtcPeerSession(this.peerId, this.pc);
+}
+
+class _OutgoingStreamState {
+  final String transferId;
+  final String peerId;
+  final String filePath;
+  final String fileName;
+  final int totalBytes;
+  int sentBytes = 0;
+  int ackedBytes = 0;
+  bool aborted = false;
+  Completer<void>? ackCompleter;
+  Completer<bool>? doneCompleter;
+
+  _OutgoingStreamState({
+    required this.transferId,
+    required this.peerId,
+    required this.filePath,
+    required this.fileName,
+    required this.totalBytes,
+  });
+}
+
+class _IncomingStreamState {
+  final String transferId;
+  final String peerId;
+  final int streamId;
+  final String fileName;
+  final String mimeType;
+  final String thread;
+  final int totalBytes;
+  final bool inline;
+  final File targetFile;
+  final IOSink sink;
+  int receivedBytes = 0;
+  int unackedBytes = 0;
+  int lastSpeedBytes = 0;
+  DateTime lastSpeedAt = DateTime.now();
+  bool aborted = false;
+
+  _IncomingStreamState({
+    required this.transferId,
+    required this.peerId,
+    required this.streamId,
+    required this.fileName,
+    required this.mimeType,
+    required this.thread,
+    required this.totalBytes,
+    required this.inline,
+    required this.targetFile,
+    required this.sink,
+  });
+}
+
+/// Manages WebRTC PeerConnections, media streams, screen sharing,
+/// and disk-streamed dual ('chat' JSON + 'file' binary) DataChannels.
+class WebRtcService {
+  static const int inlineMaxBytes = 10 * 1024 * 1024; // 10 MB matching HTML
+  static const int binChunkBytes = 60 * 1024; // 60 KB chunks
+  static const int ackStepBytes = 1024 * 1024; // 1 MB ack
+  static const int maxUnackedWindow = 4 * 1024 * 1024; // 4 MB flow window
+
+  static const Map<String, dynamic> _iceConfig = {
+    'iceServers': [
+      {'urls': 'stun:stun.l.google.com:19302'},
+      {'urls': 'stun:stun1.l.google.com:19302'},
+      {'urls': 'stun:stun2.l.google.com:19302'},
+    ],
+    'iceCandidatePoolSize': 4,
+    'sdpSemantics': 'unified-plan',
+  };
+
+  String myPeerId = '';
+  final Map<String, _RtcPeerSession> _sessions = {};
+  final Map<String, MediaStream> remoteStreams = {};
+
+  MediaStream? localStream;
+  MediaStream? screenStream;
+  bool micMuted = false;
+  bool camMuted = false;
+  bool isScreenSharing = false;
+
+  int _nextStreamId = 1;
+  final Map<String, Completer<int?>> _pendingBinReady = {};
+  final Map<String, _OutgoingStreamState> _outgoingTransfers = {};
+  final Map<String, _IncomingStreamState> _incomingByStreamKey = {}; // peerId:streamId
+  final Map<String, _IncomingStreamState> _incomingByTransferKey = {}; // peerId:transferId
+
+  Future<void> Function(String peerId, Map<String, dynamic> signal)? onSendSignal;
+  void Function(String peerId, String state)? onPeerConnectionState;
+  void Function(String peerId, bool open)? onDataChannelState;
+  void Function(String peerId, Map<String, dynamic> json)? onChatChannelJson;
+  void Function(String peerId, MediaStream? stream)? onRemoteStreamChanged;
+  void Function(
+    String transferId,
+    String peerId,
+    String fileName,
+    String mimeType,
+    String thread,
+    int received,
+    int total,
+    double speedBps,
+    bool isIncoming,
+    bool completed,
+    String? savedPath,
+    String? error,
+  )? onTransferProgress;
+
+  bool isPeerDataOpen(String peerId) =>
+      _sessions[peerId]?.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen;
+
+  Future<void> ensurePeerConnection(
+    String peerId, {
+    required bool initiator,
+  }) async {
+    if (_sessions.containsKey(peerId)) return;
+
+    final pc = await createPeerConnection(_iceConfig);
+    final session = _RtcPeerSession(peerId, pc);
+    _sessions[peerId] = session;
+
+    // Attach active call tracks if a call is already in progress
+    final activeStream = isScreenSharing ? screenStream : localStream;
+    if (activeStream != null) {
+      for (final track in activeStream.getTracks()) {
+        await pc.addTrack(track, activeStream);
+      }
+    }
+
+    pc.onIceCandidate = (cand) {
+      if (cand.candidate == null) return;
+      onSendSignal?.call(peerId, {
+        'type': 'candidate',
+        'candidate': cand.toMap(),
+      });
+    };
+
+    pc.onConnectionState = (state) {
+      final label = state.name.replaceFirst('RTCPeerConnectionState', '').toLowerCase();
+      onPeerConnectionState?.call(peerId, label);
+    };
+
+    pc.onTrack = (event) {
+      if (event.streams.isNotEmpty) {
+        remoteStreams[peerId] = event.streams.first;
+        onRemoteStreamChanged?.call(peerId, event.streams.first);
+      }
+    };
+
+    pc.onRemoveStream = (_) {
+      remoteStreams.remove(peerId);
+      onRemoteStreamChanged?.call(peerId, null);
+    };
+
+    pc.onRenegotiationNeeded = () async {
+      await _negotiateWithPeer(session);
+    };
+
+    pc.onDataChannel = (dc) {
+      _wireDataChannel(session, dc);
+    };
+
+    if (initiator) {
+      final chatDc = await pc.createDataChannel(
+        'chat',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _wireDataChannel(session, chatDc);
+
+      final fileDc = await pc.createDataChannel(
+        'file',
+        RTCDataChannelInit()..ordered = true,
+      );
+      _wireDataChannel(session, fileDc);
+
+      await _negotiateWithPeer(session);
+    }
+  }
+
+  void _wireDataChannel(_RtcPeerSession session, RTCDataChannel dc) {
+    if (dc.label == 'file') {
+      session.fileDc = dc;
+      dc.onMessage = (msg) {
+        if (msg.isBinary) {
+          _handleBinaryFileChunk(session.peerId, msg.binary);
+        }
+      };
+      return;
+    }
+
+    session.chatDc = dc;
+    dc.onDataChannelState = (state) {
+      final isOpen = state == RTCDataChannelState.RTCDataChannelOpen;
+      onDataChannelState?.call(session.peerId, isOpen);
+      if (isOpen) {
+        sendChatJson(session.peerId, {
+          'type': 'dc-caps',
+          'rtcSignal': true,
+          'binFile': true,
+        });
+      }
+    };
+
+    if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      onDataChannelState?.call(session.peerId, true);
+    }
+
+    dc.onMessage = (msg) {
+      if (msg.isBinary) return;
+      try {
+        final decoded = jsonDecode(msg.text);
+        if (decoded is Map<String, dynamic>) {
+          _handleControlOrChatMessage(session.peerId, decoded);
+        }
+      } catch (_) {}
+    };
+  }
+
+  void _handleControlOrChatMessage(String peerId, Map<String, dynamic> msg) {
+    final type = msg['type'];
+    if (type == 'rtc-signal') {
+      final inner = msg['payload'];
+      if (inner is Map<String, dynamic>) {
+        handleRemoteSignal(peerId, inner);
+      }
+      return;
+    }
+    if (type == 'file-bin-ready') {
+      final tid = msg['transferId'] as String? ?? '';
+      final sid = msg['streamId'] as int?;
+      final c = _pendingBinReady.remove('$peerId:$tid');
+      if (c != null && !c.isCompleted) {
+        c.complete((sid != null && sid > 0) ? sid : null);
+      }
+      return;
+    }
+    if (type == 'file-ack') {
+      final tid = msg['transferId'] as String? ?? '';
+      final bytes = (msg['bytes'] as num?)?.toInt() ?? 0;
+      final out = _outgoingTransfers['$peerId:$tid'];
+      if (out != null && !out.aborted && bytes > 0) {
+        out.ackedBytes = (out.ackedBytes + bytes).clamp(0, out.sentBytes);
+        out.ackCompleter?.complete();
+        out.ackCompleter = null;
+      }
+      return;
+    }
+    if (type == 'file-done') {
+      final tid = msg['transferId'] as String? ?? '';
+      final out = _outgoingTransfers['$peerId:$tid'];
+      if (out != null && !out.aborted) {
+        out.doneCompleter?.complete(true);
+      }
+      return;
+    }
+    if (type == 'file-cancel') {
+      final tid = msg['transferId'] as String? ?? '';
+      final out = _outgoingTransfers['$peerId:$tid'];
+      if (out != null) {
+        out.aborted = true;
+        out.ackCompleter?.complete();
+        out.doneCompleter?.complete(false);
+      }
+      final inc = _incomingByTransferKey.remove('$peerId:$tid');
+      if (inc != null) {
+        _abortIncoming(inc, msg['reason'] as String? ?? 'Cancelled');
+      }
+      return;
+    }
+    onChatChannelJson?.call(peerId, msg);
+  }
+
+  Future<void> _negotiateWithPeer(_RtcPeerSession session) async {
+    try {
+      session.makingOffer = true;
+      final offer = await session.pc.createOffer();
+      await session.pc.setLocalDescription(offer);
+      final desc = await session.pc.getLocalDescription();
+      if (desc != null) {
+        final payload = {'type': 'offer', 'sdp': desc.toMap()};
+        if (isPeerDataOpen(session.peerId)) {
+          sendChatJson(session.peerId, {'type': 'rtc-signal', 'payload': payload});
+        } else {
+          await onSendSignal?.call(session.peerId, payload);
+        }
+      }
+    } catch (_) {
+    } finally {
+      session.makingOffer = false;
+    }
+  }
+
+  Future<void> handleRemoteSignal(String peerId, Map<String, dynamic> msg) async {
+    await ensurePeerConnection(peerId, initiator: false);
+    final session = _sessions[peerId];
+    if (session == null) return;
+
+    final type = msg['type'];
+    final polite = myPeerId.compareTo(peerId) < 0;
+
+    if (type == 'offer' || type == 'answer') {
+      final sdpMap = msg['sdp'];
+      if (sdpMap is! Map<String, dynamic>) return;
+      final desc = RTCSessionDescription(
+        sdpMap['sdp'] as String?,
+        sdpMap['type'] as String? ?? type as String?,
+      );
+
+      final sigState = session.pc.signalingState;
+      final readyForOffer = !session.makingOffer &&
+          (sigState == RTCSignalingState.RTCSignalingStateStable ||
+              session.isSettingRemoteAnswerPending);
+      final offerCollision = type == 'offer' && !readyForOffer;
+      session.ignoreOffer = !polite && offerCollision;
+      if (session.ignoreOffer) return;
+
+      session.isSettingRemoteAnswerPending = type == 'answer';
+      await session.pc.setRemoteDescription(desc);
+      session.isSettingRemoteAnswerPending = false;
+
+      if (type == 'offer') {
+        final answer = await session.pc.createAnswer();
+        await session.pc.setLocalDescription(answer);
+        final local = await session.pc.getLocalDescription();
+        if (local != null) {
+          final payload = {'type': 'answer', 'sdp': local.toMap()};
+          if (isPeerDataOpen(peerId)) {
+            sendChatJson(peerId, {'type': 'rtc-signal', 'payload': payload});
+          } else {
+            await onSendSignal?.call(peerId, payload);
+          }
+        }
+      }
+
+      for (final c in session.pendingIce) {
+        await session.pc.addCandidate(c);
+      }
+      session.pendingIce.clear();
+    } else if (type == 'candidate') {
+      if (session.ignoreOffer) return;
+      final cmap = msg['candidate'];
+      if (cmap is! Map<String, dynamic>) return;
+      final cand = RTCIceCandidate(
+        cmap['candidate'] as String?,
+        cmap['sdpMid'] as String?,
+        cmap['sdpMLineIndex'] as int?,
+      );
+      final remoteDesc = await session.pc.getRemoteDescription();
+      if (remoteDesc == null) {
+        session.pendingIce.add(cand);
+      } else {
+        await session.pc.addCandidate(cand);
+      }
+    }
+  }
+
+  /// Manual SDP offer/answer helpers for QR / Copy-Paste pairing
+  Future<Map<String, dynamic>> createManualOffer(String targetPeerId) async {
+    await ensurePeerConnection(targetPeerId, initiator: true);
+    final session = _sessions[targetPeerId]!;
+    final offer = await session.pc.createOffer();
+    await session.pc.setLocalDescription(offer);
+    await _waitIceGathering(session.pc);
+    final full = await session.pc.getLocalDescription();
+    return full?.toMap() ?? offer.toMap();
+  }
+
+  Future<Map<String, dynamic>> acceptManualOfferAndCreateAnswer(
+    String remotePeerId,
+    Map<String, dynamic> remoteSdp,
+  ) async {
+    await ensurePeerConnection(remotePeerId, initiator: false);
+    final session = _sessions[remotePeerId]!;
+    await session.pc.setRemoteDescription(
+      RTCSessionDescription(remoteSdp['sdp'] as String?, 'offer'),
+    );
+    final answer = await session.pc.createAnswer();
+    await session.pc.setLocalDescription(answer);
+    await _waitIceGathering(session.pc);
+    final full = await session.pc.getLocalDescription();
+    return full?.toMap() ?? answer.toMap();
+  }
+
+  Future<void> applyManualAnswer(
+    String remotePeerId,
+    Map<String, dynamic> remoteSdp,
+  ) async {
+    final session = _sessions[remotePeerId];
+    if (session == null) return;
+    await session.pc.setRemoteDescription(
+      RTCSessionDescription(remoteSdp['sdp'] as String?, 'answer'),
+    );
+  }
+
+  Future<void> _waitIceGathering(RTCPeerConnection pc) async {
+    if (pc.iceGatheringState == RTCIceGatheringState.RTCIceGatheringStateComplete) {
+      return;
+    }
+    final completer = Completer<void>();
+    pc.onIceGatheringState = (s) {
+      if (s == RTCIceGatheringState.RTCIceGatheringStateComplete &&
+          !completer.isCompleted) {
+        completer.complete();
+      }
+    };
+    await completer.future.timeout(const Duration(seconds: 3), onTimeout: () {});
+  }
+
+  bool sendChatJson(String peerId, Map<String, dynamic> payload) {
+    final dc = _sessions[peerId]?.chatDc;
+    if (dc == null || dc.state != RTCDataChannelState.RTCDataChannelOpen) {
+      return false;
+    }
+    dc.send(RTCDataChannelMessage(jsonEncode(payload)));
+    return true;
+  }
+
+  void broadcastChatJson(Map<String, dynamic> payload) {
+    for (final pid in _sessions.keys) {
+      sendChatJson(pid, payload);
+    }
+  }
+
+  // =========================================================================
+  // Audio / Video / Screen Share Media Controls
+  // =========================================================================
+
+  Future<MediaStream> startLocalMedia({
+    required bool video,
+    VideoQualityPreset quality = VideoQualityPreset.auto,
+  }) async {
+    await stopLocalMedia();
+    final constraints = <String, dynamic>{
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+      },
+      'video': video
+          ? {
+              'facingMode': 'user',
+              'width': {'ideal': quality.width},
+              'height': {'ideal': quality.height},
+              'frameRate': {'ideal': quality.fps},
+            }
+          : false,
+    };
+    localStream = await navigator.mediaDevices.getUserMedia(constraints);
+    micMuted = false;
+    camMuted = !video;
+    await Helper.setSpeakerphoneOn(video);
+
+    for (final session in _sessions.values) {
+      await _replaceTracksOnPeer(session, localStream!);
+    }
+    return localStream!;
+  }
+
+  Future<void> toggleMic() async {
+    micMuted = !micMuted;
+    for (final t in localStream?.getAudioTracks() ?? const []) {
+      t.enabled = !micMuted;
+    }
+  }
+
+  Future<void> toggleCam() async {
+    camMuted = !camMuted;
+    for (final t in localStream?.getVideoTracks() ?? const []) {
+      t.enabled = !camMuted;
+    }
+  }
+
+  Future<void> switchCamera() async {
+    final tracks = localStream?.getVideoTracks() ?? const [];
+    if (tracks.isNotEmpty) {
+      await Helper.switchCamera(tracks.first);
+    }
+  }
+
+  Future<bool> toggleScreenShare() async {
+    if (isScreenSharing) {
+      isScreenSharing = false;
+      await screenStream?.dispose();
+      screenStream = null;
+      if (localStream != null) {
+        for (final s in _sessions.values) {
+          await _replaceTracksOnPeer(s, localStream!);
+        }
+      }
+      return false;
+    }
+
+    try {
+      screenStream = await navigator.mediaDevices.getDisplayMedia({
+        'video': true,
+        'audio': false,
+      });
+      isScreenSharing = true;
+      for (final s in _sessions.values) {
+        await _replaceTracksOnPeer(s, screenStream!);
+      }
+      return true;
+    } catch (_) {
+      isScreenSharing = false;
+      return false;
+    }
+  }
+
+  Future<void> applyVideoQuality(VideoQualityPreset preset) async {
+    final maxBitrate = preset.maxBitrateBps;
+    for (final session in _sessions.values) {
+      final senders = await session.pc.getSenders();
+      for (final sender in senders) {
+        if (sender.track?.kind == 'video') {
+          final params = sender.parameters;
+          final encodings = params.encodings;
+          if (encodings != null && encodings.isNotEmpty) {
+            encodings.first.maxBitrate = maxBitrate;
+            encodings.first.maxFramerate = preset.fps;
+            await sender.setParameters(params);
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _replaceTracksOnPeer(
+    _RtcPeerSession session,
+    MediaStream stream,
+  ) async {
+    final senders = await session.pc.getSenders();
+    for (final track in stream.getTracks()) {
+      final existing = senders.where((s) => s.track?.kind == track.kind).toList();
+      if (existing.isNotEmpty) {
+        await existing.first.replaceTrack(track);
+      } else {
+        await session.pc.addTrack(track, stream);
+      }
+    }
+    await _negotiateWithPeer(session);
+  }
+
+  Future<void> stopLocalMedia() async {
+    isScreenSharing = false;
+    await screenStream?.dispose();
+    screenStream = null;
+    await localStream?.dispose();
+    localStream = null;
+  }
+
+  // =========================================================================
+  // High-Speed Disk-to-Disk Binary 'file' DataChannel Streaming
+  // =========================================================================
+
+  /// Prepares receiver stream slot & returns allocated `streamId`.
+  Future<int> prepareIncomingFileStream({
+    required String peerId,
+    required String transferId,
+    required String fileName,
+    required String mimeType,
+    required String thread,
+    required int totalBytes,
+    required bool inline,
+  }) async {
+    final streamId = _nextStreamId++;
+    final dir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
+    if (!await saveDir.exists()) await saveDir.create(recursive: true);
+
+    final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final targetFile = File(
+      p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$safeName'),
+    );
+    final sink = targetFile.openWrite();
+
+    final state = _IncomingStreamState(
+      transferId: transferId,
+      peerId: peerId,
+      streamId: streamId,
+      fileName: fileName,
+      mimeType: mimeType,
+      thread: thread,
+      totalBytes: totalBytes,
+      inline: inline,
+      targetFile: targetFile,
+      sink: sink,
+    );
+
+    _incomingByStreamKey['$peerId:$streamId'] = state;
+    _incomingByTransferKey['$peerId:$transferId'] = state;
+    return streamId;
+  }
+
+  Future<void> _handleBinaryFileChunk(String peerId, Uint8List data) async {
+    if (data.length < 4) return;
+    final view = ByteData.sublistView(data);
+    final streamId = view.getUint32(0, Endian.big);
+    final state = _incomingByStreamKey['$peerId:$streamId'];
+    if (state == null || state.aborted) return;
+
+    final payload = data.sublist(4);
+    if (payload.isEmpty) {
+      // EOF reached
+      _incomingByStreamKey.remove('$peerId:$streamId');
+      _incomingByTransferKey.remove('$peerId:${state.transferId}');
+      await state.sink.flush();
+      await state.sink.close();
+      sendChatJson(peerId, {
+        'type': 'file-done',
+        'transferId': state.transferId,
+        'mode': 'direct',
+      });
+      onTransferProgress?.call(
+        state.transferId,
+        peerId,
+        state.fileName,
+        state.mimeType,
+        state.thread,
+        state.receivedBytes,
+        state.totalBytes,
+        0,
+        true,
+        true,
+        state.targetFile.path,
+        null,
+      );
+      return;
+    }
+
+    state.sink.add(payload);
+    state.receivedBytes += payload.length;
+    state.unackedBytes += payload.length;
+
+    if (state.unackedBytes >= ackStepBytes) {
+      final ack = state.unackedBytes;
+      state.unackedBytes = 0;
+      sendChatJson(peerId, {
+        'type': 'file-ack',
+        'transferId': state.transferId,
+        'bytes': ack,
+      });
+    }
+
+    final now = DateTime.now();
+    final elapsedMs = now.difference(state.lastSpeedAt).inMilliseconds;
+    if (elapsedMs >= 350 || state.receivedBytes >= state.totalBytes) {
+      final dt = elapsedMs <= 0 ? 0.001 : elapsedMs / 1000.0;
+      final bps = (state.receivedBytes - state.lastSpeedBytes) / dt;
+      state.lastSpeedAt = now;
+      state.lastSpeedBytes = state.receivedBytes;
+      onTransferProgress?.call(
+        state.transferId,
+        peerId,
+        state.fileName,
+        state.mimeType,
+        state.thread,
+        state.receivedBytes,
+        state.totalBytes,
+        bps,
+        true,
+        false,
+        state.targetFile.path,
+        null,
+      );
+    }
+  }
+
+  Future<void> _abortIncoming(_IncomingStreamState inc, String reason) async {
+    inc.aborted = true;
+    _incomingByStreamKey.remove('${inc.peerId}:${inc.streamId}');
+    _incomingByTransferKey.remove('${inc.peerId}:${inc.transferId}');
+    try {
+      await inc.sink.close();
+      if (await inc.targetFile.exists()) await inc.targetFile.delete();
+    } catch (_) {}
+    onTransferProgress?.call(
+      inc.transferId,
+      inc.peerId,
+      inc.fileName,
+      inc.mimeType,
+      inc.thread,
+      inc.receivedBytes,
+      inc.totalBytes,
+      0,
+      true,
+      false,
+      null,
+      reason,
+    );
+  }
+
+  /// Streams any file from disk to a peer over the `'file'` DataChannel.
+  /// Works identically with the web HTML client for small & multi-GB files!
+  Future<bool> sendFileStreamToPeer({
+    required String peerId,
+    required String transferId,
+    required String filePath,
+    required String fileName,
+    required String mimeType,
+    required int totalBytes,
+    required String scope,
+    int? preAllocatedStreamId,
+  }) async {
+    final session = _sessions[peerId];
+    final fileDc = session?.fileDc;
+    if (session == null ||
+        fileDc == null ||
+        fileDc.state != RTCDataChannelState.RTCDataChannelOpen) {
+      return false;
+    }
+
+    int? streamId = preAllocatedStreamId;
+    if (streamId == null) {
+      // <= 10 MB inline stream handshake matching HTML
+      final readyCompleter = Completer<int?>();
+      _pendingBinReady['$peerId:$transferId'] = readyCompleter;
+      sendChatJson(peerId, {
+        'type': 'file-bin-start',
+        'transferId': transferId,
+        'fileName': fileName,
+        'mimeType': mimeType,
+        'size': totalBytes,
+        'scope': scope,
+      });
+      streamId = await readyCompleter.future
+          .timeout(const Duration(seconds: 12), onTimeout: () => null);
+      if (streamId == null) return false;
+    }
+
+    final state = _OutgoingStreamState(
+      transferId: transferId,
+      peerId: peerId,
+      filePath: filePath,
+      fileName: fileName,
+      totalBytes: totalBytes,
+    )..doneCompleter = Completer<bool>();
+    _outgoingTransfers['$peerId:$transferId'] = state;
+
+    final raf = await File(filePath).open(mode: FileMode.read);
+    final header = ByteData(4)..setUint32(0, streamId, Endian.big);
+    final headerBytes = header.buffer.asUint8List();
+
+    var lastSpeedAt = DateTime.now();
+    var lastSpeedBytes = 0;
+
+    try {
+      final buffer = Uint8List(binChunkBytes);
+      while (!state.aborted) {
+        // Wait if unacknowledged window exceeds 4 MB
+        while (!state.aborted &&
+            (state.sentBytes - state.ackedBytes) >= maxUnackedWindow) {
+          state.ackCompleter ??= Completer<void>();
+          await state.ackCompleter!.future
+              .timeout(const Duration(seconds: 8), onTimeout: () {});
+        }
+        if (state.aborted) break;
+
+        final readCount = await raf.readInto(buffer);
+        if (readCount <= 0) break;
+
+        final frame = Uint8List(4 + readCount)
+          ..setRange(0, 4, headerBytes)
+          ..setRange(4, 4 + readCount, buffer, 0);
+
+        fileDc.send(RTCDataChannelMessage.fromBinary(frame));
+        state.sentBytes += readCount;
+
+        // Gentle pacing for SCTP stability across large files
+        if ((state.sentBytes ~/ binChunkBytes) % 8 == 0) {
+          await Future.delayed(const Duration(milliseconds: 2));
+        }
+
+        final now = DateTime.now();
+        final ms = now.difference(lastSpeedAt).inMilliseconds;
+        if (ms >= 350 || state.sentBytes >= totalBytes) {
+          final dt = ms <= 0 ? 0.001 : ms / 1000.0;
+          final bps = (state.sentBytes - lastSpeedBytes) / dt;
+          lastSpeedAt = now;
+          lastSpeedBytes = state.sentBytes;
+          onTransferProgress?.call(
+            transferId,
+            peerId,
+            fileName,
+            mimeType,
+            scope == 'dm' ? peerId : 'room',
+            state.sentBytes,
+            totalBytes,
+            bps,
+            false,
+            false,
+            filePath,
+            null,
+          );
+        }
+      }
+
+      if (state.aborted) return false;
+
+      // Send 0-byte EOF marker: just the 4-byte streamId
+      fileDc.send(RTCDataChannelMessage.fromBinary(headerBytes));
+
+      final done = await state.doneCompleter!.future
+          .timeout(const Duration(seconds: 20), onTimeout: () => true);
+
+      onTransferProgress?.call(
+        transferId,
+        peerId,
+        fileName,
+        mimeType,
+        scope == 'dm' ? peerId : 'room',
+        totalBytes,
+        totalBytes,
+        0,
+        false,
+        done,
+        filePath,
+        done ? null : 'Transfer cancelled',
+      );
+      return done;
+    } finally {
+      await raf.close();
+      _outgoingTransfers.remove('$peerId:$transferId');
+    }
+  }
+
+  Future<void> cancelOutgoingTransfer(String peerId, String transferId) async {
+    final out = _outgoingTransfers['$peerId:$transferId'];
+    if (out != null) {
+      out.aborted = true;
+      out.ackCompleter?.complete();
+      out.doneCompleter?.complete(false);
+    }
+    sendChatJson(peerId, {
+      'type': 'file-cancel',
+      'transferId': transferId,
+      'role': 'sender',
+      'reason': 'Cancelled by sender',
+    });
+  }
+
+  Future<void> closePeer(String peerId) async {
+    final s = _sessions.remove(peerId);
+    remoteStreams.remove(peerId);
+    try {
+      await s?.chatDc?.close();
+      await s?.fileDc?.close();
+      await s?.pc.close();
+    } catch (_) {}
+  }
+
+  Future<void> disposeAll() async {
+    for (final pid in _sessions.keys.toList()) {
+      await closePeer(pid);
+    }
+    await stopLocalMedia();
+  }
+}

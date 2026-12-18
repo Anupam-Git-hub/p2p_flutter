@@ -1,0 +1,581 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:nearby_connections/nearby_connections.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/p2p_models.dart';
+
+typedef NearbyJsonCallback = void Function(
+    String peerId, String endpointId, Map<String, dynamic> message);
+typedef NearbyFileProgressCallback = void Function(
+  String transferId,
+  String peerId,
+  String fileName,
+  int bytesTransferred,
+  int totalBytes,
+  bool isIncoming,
+  bool completed,
+  String? savedPath,
+  String? error,
+);
+
+/// Dual Offline Nearby Transport (5th Mode):
+/// 1) Google Nearby Connections (Bluetooth BLE + Bluetooth Classic + Wi-Fi Direct + Hotspot)
+///    -> Works with zero internet and zero shared router. Supports multi-GB file payloads!
+/// 2) Local Wi-Fi / Hotspot LAN Auto-Discovery (UDP Broadcast + Embedded WebSocket Server)
+///    -> Enables full WebRTC Video/Audio calls & fast LAN file streaming when on same Wi-Fi or Hotspot.
+class NearbyTransportService {
+  static const String _serviceId = 'com.p2proom.app.nearby';
+  static const int _lanUdpPort = 45821;
+
+  final Nearby _nearby = Nearby();
+  String _myPeerId = '';
+  String _myName = 'Android User';
+  String _roomTag = '';
+
+  bool _running = false;
+  bool get isRunning => _running;
+
+  // EndpointId <-> Peer metadata
+  final Map<String, DiscoveredNearbyDevice> discovered = {};
+  final Map<String, String> _endpointToPeerId = {};
+  final Map<String, String> _peerIdToEndpoint = {};
+
+  // Nearby incoming file metadata awaiting payload arrival
+  // payloadId -> {transferId, fileName, totalBytes, thread, mimeType, peerId}
+  final Map<int, Map<String, dynamic>> _pendingIncomingPayloads = {};
+  final Map<int, File> _activeIncomingTempFiles = {};
+  // outgoing payloadId -> {transferId, peerId, fileName, totalBytes}
+  final Map<int, Map<String, dynamic>> _activeOutgoingPayloads = {};
+
+  // LAN / Hotspot discovery + embedded WebSocket server
+  HttpServer? _lanWsServer;
+  int? _lanWsPort;
+  RawDatagramSocket? _udpSocket;
+  Timer? _udpBroadcastTimer;
+  final Map<String, WebSocket> _lanSockets = {}; // peerId -> ws
+
+  void Function()? onDevicesChanged;
+  void Function(String peerId, String peerName, String endpointId, String medium)?
+      onPeerConnected;
+  void Function(String peerId)? onPeerDisconnected;
+  NearbyJsonCallback? onJsonMessage;
+  NearbyFileProgressCallback? onFileProgress;
+  void Function(String message)? onStatusLog;
+
+  Future<void> start({
+    required String myPeerId,
+    required String myName,
+    required String roomName,
+  }) async {
+    await stop();
+    _myPeerId = myPeerId;
+    _myName = myName;
+    _roomTag = roomName.trim().isEmpty ? 'nearby-open' : roomName.trim();
+    _running = true;
+
+    // 1. Start Local Wi-Fi / Hotspot LAN Server + UDP Broadcast Beacon
+    await _startLanDiscovery();
+
+    // 2. Start Bluetooth + Wi-Fi Direct Nearby Advertising & Discovery
+    final advertiseName = '$_myName|$_myPeerId|$_roomTag';
+    try {
+      await _nearby.startAdvertising(
+        advertiseName,
+        Strategy.P2P_CLUSTER,
+        serviceId: _serviceId,
+        onConnectionInitiated: _handleNearbyConnectionInit,
+        onConnectionResult: _handleNearbyConnectionResult,
+        onDisconnected: _handleNearbyDisconnected,
+      );
+    } catch (e) {
+      onStatusLog?.call('Nearby Bluetooth/Wi-Fi Direct advertise note: $e');
+    }
+
+    try {
+      await _nearby.startDiscovery(
+        advertiseName,
+        Strategy.P2P_CLUSTER,
+        serviceId: _serviceId,
+        onEndpointFound: (endpointId, endpointName, serviceId) {
+          final parsed = _parseAdvertiseName(endpointName);
+          if (parsed.peerId == _myPeerId) return;
+          discovered[endpointId] = DiscoveredNearbyDevice(
+            endpointId: endpointId,
+            peerId: parsed.peerId.isEmpty ? endpointId : parsed.peerId,
+            displayName: parsed.name,
+            mediumLabel: 'Bluetooth · Wi-Fi Direct · Hotspot',
+            isLanPeer: false,
+          );
+          onDevicesChanged?.call();
+        },
+        onEndpointLost: (endpointId) {
+          if (endpointId != null) {
+            discovered.remove(endpointId);
+            onDevicesChanged?.call();
+          }
+        },
+      );
+    } catch (e) {
+      onStatusLog?.call('Nearby discovery note: $e');
+    }
+  }
+
+  Future<void> stop() async {
+    _running = false;
+    _udpBroadcastTimer?.cancel();
+    _udpBroadcastTimer = null;
+    try {
+      _udpSocket?.close();
+    } catch (_) {}
+    _udpSocket = null;
+
+    for (final ws in _lanSockets.values) {
+      try {
+        await ws.close();
+      } catch (_) {}
+    }
+    _lanSockets.clear();
+
+    try {
+      await _lanWsServer?.close(force: true);
+    } catch (_) {}
+    _lanWsServer = null;
+
+    try {
+      await _nearby.stopAdvertising();
+      await _nearby.stopDiscovery();
+      await _nearby.stopAllEndpoints();
+    } catch (_) {}
+
+    discovered.clear();
+    _endpointToPeerId.clear();
+    _peerIdToEndpoint.clear();
+    _pendingIncomingPayloads.clear();
+    _activeIncomingTempFiles.clear();
+    _activeOutgoingPayloads.clear();
+    onDevicesChanged?.call();
+  }
+
+  Future<void> connectToDiscovered(DiscoveredNearbyDevice device) async {
+    if (device.connected || device.connecting) return;
+    device.connecting = true;
+    onDevicesChanged?.call();
+
+    if (device.isLanPeer && device.host != null && device.port != null) {
+      try {
+        final ws = await WebSocket.connect('ws://${device.host}:${device.port}')
+            .timeout(const Duration(seconds: 6));
+        _attachLanSocket(ws, remotePeerIdHint: device.peerId, remoteNameHint: device.displayName);
+      } catch (e) {
+        device.connecting = false;
+        onDevicesChanged?.call();
+        onStatusLog?.call('LAN connect failed: $e');
+      }
+      return;
+    }
+
+    try {
+      await _nearby.requestConnection(
+        '$_myName|$_myPeerId|$_roomTag',
+        device.endpointId,
+        onConnectionInitiated: _handleNearbyConnectionInit,
+        onConnectionResult: _handleNearbyConnectionResult,
+        onDisconnected: _handleNearbyDisconnected,
+      );
+    } catch (e) {
+      device.connecting = false;
+      onDevicesChanged?.call();
+      onStatusLog?.call('Nearby connect failed: $e');
+    }
+  }
+
+  void _handleNearbyConnectionInit(String endpointId, ConnectionInfo info) async {
+    final parsed = _parseAdvertiseName(info.endpointName);
+    final peerId = parsed.peerId.isEmpty ? endpointId : parsed.peerId;
+    _endpointToPeerId[endpointId] = peerId;
+    _peerIdToEndpoint[peerId] = endpointId;
+
+    discovered[endpointId] = DiscoveredNearbyDevice(
+      endpointId: endpointId,
+      peerId: peerId,
+      displayName: parsed.name,
+      mediumLabel: 'Bluetooth · Wi-Fi Direct · Hotspot',
+      connecting: true,
+    );
+    onDevicesChanged?.call();
+
+    try {
+      await _nearby.acceptConnection(
+        endpointId,
+        onPayLoadRecieved: (endId, payload) => _onPayloadReceived(endId, payload),
+        onPayloadTransferUpdate: _onPayloadTransferUpdate,
+      );
+    } catch (e) {
+      onStatusLog?.call('Accept nearby failed: $e');
+    }
+  }
+
+  void _handleNearbyConnectionResult(String endpointId, Status status) {
+    final dev = discovered[endpointId];
+    final peerId = _endpointToPeerId[endpointId] ?? dev?.peerId ?? endpointId;
+    final name = dev?.displayName ?? 'Nearby Peer';
+
+    if (status == Status.CONNECTED) {
+      if (dev != null) {
+        dev.connecting = false;
+        dev.connected = true;
+      }
+      _endpointToPeerId[endpointId] = peerId;
+      _peerIdToEndpoint[peerId] = endpointId;
+      onDevicesChanged?.call();
+      onPeerConnected?.call(peerId, name, endpointId, 'Bluetooth/Wi-Fi Direct');
+      // Send hello over Nearby bytes
+      sendJsonToPeer(peerId, {
+        'type': 'nearby-hello',
+        'id': _myPeerId,
+        'name': _myName,
+      });
+    } else {
+      if (dev != null) {
+        dev.connecting = false;
+        dev.connected = false;
+      }
+      onDevicesChanged?.call();
+    }
+  }
+
+  void _handleNearbyDisconnected(String endpointId) {
+    final peerId = _endpointToPeerId.remove(endpointId);
+    if (peerId != null) {
+      _peerIdToEndpoint.remove(peerId);
+      onPeerDisconnected?.call(peerId);
+    }
+    final dev = discovered[endpointId];
+    if (dev != null) {
+      dev.connected = false;
+      dev.connecting = false;
+    }
+    onDevicesChanged?.call();
+  }
+
+  Future<void> sendJsonToPeer(String peerId, Map<String, dynamic> payload) async {
+    final raw = jsonEncode(payload);
+    final lanWs = _lanSockets[peerId];
+    if (lanWs != null && lanWs.readyState == WebSocket.open) {
+      lanWs.add(raw);
+      return;
+    }
+    final endpointId = _peerIdToEndpoint[peerId];
+    if (endpointId != null) {
+      await _nearby.sendBytesPayload(
+        endpointId,
+        Uint8List.fromList(utf8.encode(raw)),
+      );
+    }
+  }
+
+  Future<void> broadcastJson(Map<String, dynamic> payload) async {
+    final targets = <String>{
+      ..._lanSockets.keys,
+      ..._peerIdToEndpoint.keys,
+    };
+    for (final pid in targets) {
+      await sendJsonToPeer(pid, payload);
+    }
+  }
+
+  /// Sends a large file natively over Google Nearby Connections (Bluetooth/Wi-Fi Direct/Hotspot)
+  /// without touching the internet or loading the file into RAM.
+  Future<bool> sendNearbyFile({
+    required String peerId,
+    required String transferId,
+    required String filePath,
+    required String fileName,
+    required String mimeType,
+    required int totalBytes,
+    required String thread,
+  }) async {
+    final endpointId = _peerIdToEndpoint[peerId];
+    if (endpointId == null) return false;
+
+    try {
+      final payloadId = await _nearby.sendFilePayload(endpointId, filePath);
+      _activeOutgoingPayloads[payloadId] = {
+        'transferId': transferId,
+        'peerId': peerId,
+        'fileName': fileName,
+        'totalBytes': totalBytes,
+      };
+      // Send metadata header binding payloadId -> fileName/size/transferId
+      await sendJsonToPeer(peerId, {
+        'type': 'nearby-file-meta',
+        'payloadId': payloadId,
+        'transferId': transferId,
+        'fileName': fileName,
+        'mimeType': mimeType,
+        'size': totalBytes,
+        'thread': thread,
+      });
+      return true;
+    } catch (e) {
+      onFileProgress?.call(
+        transferId,
+        peerId,
+        fileName,
+        0,
+        totalBytes,
+        false,
+        false,
+        null,
+        e.toString(),
+      );
+      return false;
+    }
+  }
+
+  void _onPayloadReceived(String endpointId, Payload payload) {
+    final peerId = _endpointToPeerId[endpointId] ?? endpointId;
+    if (payload.type == PayloadType.BYTES && payload.bytes != null) {
+      try {
+        final decoded = jsonDecode(utf8.decode(payload.bytes!));
+        if (decoded is Map<String, dynamic>) {
+          if (decoded['type'] == 'nearby-file-meta') {
+            final pid = decoded['payloadId'];
+            if (pid is int) {
+              _pendingIncomingPayloads[pid] = {
+                ...decoded,
+                'peerId': peerId,
+              };
+            }
+          } else {
+            onJsonMessage?.call(peerId, endpointId, decoded);
+          }
+        }
+      } catch (_) {}
+    } else if (payload.type == PayloadType.FILE && payload.uri != null) {
+      final f = File(payload.uri!);
+      _activeIncomingTempFiles[payload.id] = f;
+    }
+  }
+
+  Future<void> _onPayloadTransferUpdate(
+    String endpointId,
+    PayloadTransferUpdate update,
+  ) async {
+    final peerId = _endpointToPeerId[endpointId] ?? endpointId;
+    final outMeta = _activeOutgoingPayloads[update.id];
+    if (outMeta != null) {
+      final done = update.status == PayloadStatus.SUCCESS;
+      final failed = update.status == PayloadStatus.FAILURE ||
+          update.status == PayloadStatus.CANCELED;
+      onFileProgress?.call(
+        outMeta['transferId'] as String,
+        peerId,
+        outMeta['fileName'] as String,
+        update.bytesTransferred,
+        outMeta['totalBytes'] as int,
+        false,
+        done,
+        null,
+        failed ? 'Nearby transfer interrupted' : null,
+      );
+      if (done || failed) _activeOutgoingPayloads.remove(update.id);
+      return;
+    }
+
+    final inMeta = _pendingIncomingPayloads[update.id];
+    if (inMeta != null) {
+      final done = update.status == PayloadStatus.SUCCESS;
+      final failed = update.status == PayloadStatus.FAILURE ||
+          update.status == PayloadStatus.CANCELED;
+      String? finalPath;
+
+      if (done) {
+        final tempFile = _activeIncomingTempFiles.remove(update.id);
+        final fileName = (inMeta['fileName'] as String?) ?? 'received_${update.id}';
+        if (tempFile != null && await tempFile.exists()) {
+          final dir = await getApplicationDocumentsDirectory();
+          final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
+          if (!await saveDir.exists()) await saveDir.create(recursive: true);
+          final targetPath = p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$fileName');
+          await tempFile.copy(targetPath);
+          finalPath = targetPath;
+        }
+        _pendingIncomingPayloads.remove(update.id);
+      } else if (failed) {
+        _pendingIncomingPayloads.remove(update.id);
+        _activeIncomingTempFiles.remove(update.id);
+      }
+
+      onFileProgress?.call(
+        (inMeta['transferId'] as String?) ?? 'nb_${update.id}',
+        peerId,
+        (inMeta['fileName'] as String?) ?? 'Incoming file',
+        update.bytesTransferred,
+        (inMeta['size'] as int?) ?? update.totalBytes,
+        true,
+        done,
+        finalPath,
+        failed ? 'Nearby receive failed' : null,
+      );
+    }
+  }
+
+  // =========================================================================
+  // Same Wi-Fi / Hotspot LAN Discovery (Zero Internet WebRTC Signaling & File)
+  // =========================================================================
+
+  Future<void> _startLanDiscovery() async {
+    try {
+      _lanWsServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      _lanWsPort = _lanWsServer!.port;
+      _lanWsServer!.transform(WebSocketTransformer()).listen((WebSocket ws) {
+        _attachLanSocket(ws);
+      });
+
+      _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, _lanUdpPort,
+          reuseAddress: true, reusePort: true);
+      _udpSocket!.broadcastEnabled = true;
+
+      _udpSocket!.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = _udpSocket?.receive();
+        if (dg == null) return;
+        try {
+          final data = jsonDecode(utf8.decode(dg.data));
+          if (data is! Map<String, dynamic>) return;
+          if (data['app'] != 'p2p-room') return;
+          final pid = data['id'] as String?;
+          if (pid == null || pid == _myPeerId) return;
+          final name = (data['name'] as String?) ?? 'Wi-Fi Peer';
+          final port = data['port'] as int?;
+          final room = (data['room'] as String?) ?? '';
+          if (port == null) return;
+          if (room != _roomTag) return;
+
+          final key = 'lan:$pid';
+          final existing = discovered[key];
+          if (existing == null) {
+            discovered[key] = DiscoveredNearbyDevice(
+              endpointId: key,
+              peerId: pid,
+              displayName: name,
+              mediumLabel: 'Same Wi-Fi / Hotspot (${dg.address.address})',
+              isLanPeer: true,
+              host: dg.address.address,
+              port: port,
+            );
+            onDevicesChanged?.call();
+            // Auto-connect deterministically if myPeerId < pid so WebRTC upgrades cleanly
+            if (_myPeerId.compareTo(pid) < 0) {
+              connectToDiscovered(discovered[key]!);
+            }
+          }
+        } catch (_) {}
+      });
+
+      _broadcastLanBeacon();
+      _udpBroadcastTimer =
+          Timer.periodic(const Duration(seconds: 3), (_) => _broadcastLanBeacon());
+    } catch (e) {
+      onStatusLog?.call('LAN hotspot beacon note: $e');
+    }
+  }
+
+  void _broadcastLanBeacon() {
+    if (!_running || _udpSocket == null || _lanWsPort == null) return;
+    final beacon = utf8.encode(jsonEncode({
+      'app': 'p2p-room',
+      'id': _myPeerId,
+      'name': _myName,
+      'room': _roomTag,
+      'port': _lanWsPort,
+    }));
+    try {
+      _udpSocket!.send(beacon, InternetAddress('255.255.255.255'), _lanUdpPort);
+    } catch (_) {}
+  }
+
+  void _attachLanSocket(
+    WebSocket ws, {
+    String? remotePeerIdHint,
+    String? remoteNameHint,
+  }) {
+    String? remotePeerId = remotePeerIdHint;
+    ws.add(jsonEncode({
+      'type': 'nearby-hello',
+      'id': _myPeerId,
+      'name': _myName,
+    }));
+
+    if (remotePeerId != null) {
+      _lanSockets[remotePeerId] = ws;
+      final dev = discovered['lan:$remotePeerId'];
+      if (dev != null) {
+        dev.connecting = false;
+        dev.connected = true;
+        onDevicesChanged?.call();
+      }
+      onPeerConnected?.call(
+        remotePeerId,
+        remoteNameHint ?? 'Wi-Fi Peer',
+        'lan:$remotePeerId',
+        'Wi-Fi / Hotspot LAN',
+      );
+    }
+
+    ws.listen(
+      (raw) {
+        try {
+          final msg = jsonDecode(raw as String);
+          if (msg is! Map<String, dynamic>) return;
+          if (msg['type'] == 'nearby-hello' && msg['id'] is String) {
+            remotePeerId = msg['id'] as String;
+            final name = (msg['name'] as String?) ?? 'Wi-Fi Peer';
+            _lanSockets[remotePeerId!] = ws;
+            final dev = discovered['lan:$remotePeerId'];
+            if (dev != null) {
+              dev.connecting = false;
+              dev.connected = true;
+              onDevicesChanged?.call();
+            }
+            onPeerConnected?.call(
+              remotePeerId!,
+              name,
+              'lan:$remotePeerId',
+              'Wi-Fi / Hotspot LAN',
+            );
+          } else if (remotePeerId != null) {
+            onJsonMessage?.call(remotePeerId!, 'lan:$remotePeerId', msg);
+          }
+        } catch (_) {}
+      },
+      onDone: () {
+        if (remotePeerId != null) {
+          _lanSockets.remove(remotePeerId);
+          final dev = discovered['lan:$remotePeerId'];
+          if (dev != null) {
+            dev.connected = false;
+            dev.connecting = false;
+            onDevicesChanged?.call();
+          }
+          onPeerDisconnected?.call(remotePeerId!);
+        }
+      },
+      onError: (_) {},
+    );
+  }
+
+  ({String name, String peerId, String room}) _parseAdvertiseName(String raw) {
+    final parts = raw.split('|');
+    if (parts.length >= 3) {
+      return (name: parts[0], peerId: parts[1], room: parts[2]);
+    }
+    return (name: raw, peerId: '', room: '');
+  }
+}

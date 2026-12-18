@@ -1,0 +1,6 @@
+{
+  "name": "P2P Room — Flutter Android",
+  "description": "Native Flutter Android project and GitHub Actions APK builder for P2P Room (5 signaling modes including offline Bluetooth/Wi-Fi/Hotspot Nearby, large file streaming, WebRTC calls, live map, and Tic-Tac-Toe).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

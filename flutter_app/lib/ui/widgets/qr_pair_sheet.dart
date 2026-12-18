@@ -1,0 +1,231 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../models/p2p_models.dart';
+import '../../services/app_controller.dart';
+import '../../services/crypto_service.dart';
+
+class QrPairSheet extends StatefulWidget {
+  final AppController controller;
+  const QrPairSheet({super.key, required this.controller});
+
+  @override
+  State<QrPairSheet> createState() => _QrPairSheetState();
+}
+
+class _QrPairSheetState extends State<QrPairSheet> {
+  final _pasteCtrl = TextEditingController();
+  String? _generatedCode;
+  String? _pendingPeerId;
+  bool _scanning = false;
+  bool _busy = false;
+  String _status = '';
+
+  @override
+  void dispose() {
+    _pasteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _createOfferQr() async {
+    setState(() {
+      _busy = true;
+      _status = 'Gathering ICE candidates...';
+    });
+    final targetId = 'manual_${const Uuid().v4().substring(0, 6)}';
+    _pendingPeerId = targetId;
+    final sdp = await widget.controller.webrtc.createManualOffer(targetId);
+    final packed = CryptoService.encodeManualSignal({
+      't': 'o',
+      'i': widget.controller.myPeerId,
+      'n': widget.controller.displayName,
+      's': sdp['sdp'],
+    });
+    setState(() {
+      _generatedCode = packed;
+      _busy = false;
+      _status = 'Share this QR or code with your peer, then scan/paste their Answer.';
+    });
+  }
+
+  Future<void> _processPastedOrScanned(String raw) async {
+    final parsed = CryptoService.decodeManualSignal(raw);
+    if (parsed == null) {
+      setState(() => _status = 'Invalid invite/answer code.');
+      return;
+    }
+
+    final type = parsed['t'];
+    final peerId = (parsed['i'] as String?) ?? 'manual_peer';
+    final name = (parsed['n'] as String?) ?? 'Manual Peer';
+    final sdpText = parsed['s'] as String?;
+    if (sdpText == null) return;
+
+    setState(() {
+      _busy = true;
+      _scanning = false;
+    });
+
+    if (type == 'o') {
+      widget.controller.peers[peerId] = PeerInfo(
+        id: peerId,
+        name: name,
+        via: {'Manual QR'},
+        transport: PeerTransportType.webrtcInternet,
+      );
+      final answerSdp = await widget.controller.webrtc
+          .acceptManualOfferAndCreateAnswer(peerId, {'sdp': sdpText, 'type': 'offer'});
+      final packedAnswer = CryptoService.encodeManualSignal({
+        't': 'a',
+        'i': widget.controller.myPeerId,
+        'n': widget.controller.displayName,
+        's': answerSdp['sdp'],
+      });
+      setState(() {
+        _generatedCode = packedAnswer;
+        _busy = false;
+        _status = 'Answer generated! Have the initiator scan or paste this Answer.';
+      });
+    } else if (type == 'a') {
+      final targetId = _pendingPeerId ?? peerId;
+      widget.controller.peers[targetId] = PeerInfo(
+        id: targetId,
+        name: name,
+        via: {'Manual QR'},
+      );
+      await widget.controller.webrtc.applyManualAnswer(
+        targetId,
+        {'sdp': sdpText, 'type': 'answer'},
+      );
+      setState(() {
+        _busy = false;
+        _status = 'Answer applied! P2P connection opening...';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.85,
+      maxChildSize: 0.95,
+      minChildSize: 0.5,
+      expand: false,
+      builder: (ctx, scroll) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: ListView(
+          controller: scroll,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.qr_code_2, size: 24),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Manual QR / Code Pairing (No Server)',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '100% compatible with the P2P Room web HTML z./r. QR codes.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : _createOfferQr,
+                    icon: const Icon(Icons.qr_code),
+                    label: const Text('Create Offer QR'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => setState(() => _scanning = !_scanning),
+                    icon: Icon(_scanning ? Icons.stop : Icons.qr_code_scanner),
+                    label: Text(_scanning ? 'Close Scanner' : 'Scan Peer QR'),
+                  ),
+                ),
+              ],
+            ),
+            if (_scanning) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                height: 240,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: MobileScanner(
+                    onDetect: (capture) {
+                      final code = capture.barcodes.firstOrNull?.rawValue;
+                      if (code != null && code.isNotEmpty) {
+                        _processPastedOrScanned(code);
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ],
+            if (_generatedCode != null) ...[
+              const SizedBox(height: 16),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: QrImageView(
+                    data: _generatedCode!,
+                    size: 210,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: _generatedCode!));
+                  widget.controller.showToast('Copied compressed signal code.');
+                },
+                icon: const Icon(Icons.copy),
+                label: const Text('Copy Invite / Answer Code'),
+              ),
+            ],
+            const SizedBox(height: 16),
+            TextField(
+              controller: _pasteCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Paste Offer or Answer code / URL',
+                hintText: 'z.eJw... or #offer=z...',
+              ),
+            ),
+            const SizedBox(height: 10),
+            FilledButton(
+              onPressed: _busy
+                  ? null
+                  : () => _processPastedOrScanned(_pasteCtrl.text),
+              child: const Text('Apply Pasted Code'),
+            ),
+            if (_status.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(_status, style: const TextStyle(fontWeight: FontWeight.w500)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

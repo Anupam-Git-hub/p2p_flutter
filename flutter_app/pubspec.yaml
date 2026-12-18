@@ -1,0 +1,43 @@
+name: p2p_room
+description: Native Flutter P2P Room app for encrypted chatting, HD WebRTC video/audio calls, multi-GB file sharing over Internet and offline Bluetooth/Wi-Fi/Hotspot Nearby, live GPS map, and Tic-Tac-Toe.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_webrtc: ^0.12.0
+  web_socket_channel: ^3.0.1
+  mqtt_client: ^10.5.1
+  nearby_connections: ^4.1.1
+  pointycastle: ^3.9.1
+  crypto: ^3.0.5
+  mobile_scanner: ^6.0.2
+  qr_flutter: ^4.1.0
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  geolocator: ^13.0.1
+  file_picker: ^8.1.2
+  image_picker: ^1.1.2
+  path_provider: ^2.1.4
+  open_filex: ^4.5.0
+  share_plus: ^10.0.2
+  record: ^5.1.2
+  audioplayers: ^6.1.0
+  permission_handler: ^11.3.1
+  shared_preferences: ^2.3.2
+  uuid: ^4.5.1
+  url_launcher: ^6.3.1
+  path: ^1.9.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
