@@ -87,6 +87,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamily: 'Roboto',
       scaffoldBackgroundColor: bgDark,
       dividerColor: borderDark,
       colorScheme: const ColorScheme.dark(

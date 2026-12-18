@@ -152,6 +152,8 @@ class RoomShellScreen extends StatelessWidget {
                 ),
               ),
             Text('Room: ${CryptoService.sanitizeRoomName(controller.roomName)}'),
+            if (controller.signaling.roomHashPrefix != null)
+              Text('Room Hash: ${controller.signaling.roomHashPrefix}'),
             Text('Your Peer ID: ${controller.myPeerId}'),
             const Divider(height: 22),
             Text('Connected Peers (${controller.peers.length})',

@@ -111,6 +111,8 @@ class WebRtcService {
 
   Timer? _dcPingTimer;
   final Map<String, _JsonChunkState> _incomingJsonChunks = {};
+  final Map<String, Future<void>> _ensureInFlight = {};
+  final Map<String, Future<void>> _signalQueues = {};
 
   Future<void> Function(String peerId, Map<String, dynamic> signal)? onSendSignal;
   void Function(String peerId, String state)? onPeerConnectionState;
@@ -137,6 +139,26 @@ class WebRtcService {
       _sessions[peerId]?.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen;
 
   Future<void> ensurePeerConnection(
+    String peerId, {
+    required bool initiator,
+  }) async {
+    if (_sessions.containsKey(peerId)) return;
+    final pending = _ensureInFlight[peerId];
+    if (pending != null) {
+      await pending;
+      return;
+    }
+
+    final future = _createPeerSession(peerId, initiator: initiator);
+    _ensureInFlight[peerId] = future;
+    try {
+      await future;
+    } finally {
+      _ensureInFlight.remove(peerId);
+    }
+  }
+
+  Future<void> _createPeerSession(
     String peerId, {
     required bool initiator,
   }) async {
@@ -482,7 +504,16 @@ class WebRtcService {
     }
   }
 
-  Future<void> handleRemoteSignal(String peerId, Map<String, dynamic> msg) async {
+  Future<void> handleRemoteSignal(String peerId, Map<String, dynamic> msg) {
+    final prev = _signalQueues[peerId] ?? Future<void>.value();
+    final next = prev
+        .catchError((_) {})
+        .then((_) => _processRemoteSignal(peerId, msg));
+    _signalQueues[peerId] = next;
+    return next;
+  }
+
+  Future<void> _processRemoteSignal(String peerId, Map<String, dynamic> msg) async {
     await ensurePeerConnection(peerId, initiator: false);
     final session = _sessions[peerId];
     if (session == null) return;
@@ -1051,6 +1082,8 @@ class WebRtcService {
   }
 
   Future<void> closePeer(String peerId) async {
+    _signalQueues.remove(peerId);
+    _ensureInFlight.remove(peerId);
     final s = _sessions.remove(peerId);
     remoteStreams.remove(peerId);
     try {
@@ -1064,6 +1097,8 @@ class WebRtcService {
     _dcPingTimer?.cancel();
     _dcPingTimer = null;
     _incomingJsonChunks.clear();
+    _signalQueues.clear();
+    _ensureInFlight.clear();
     for (final pid in _sessions.keys.toList()) {
       await closePeer(pid);
     }

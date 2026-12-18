@@ -43,7 +43,12 @@ class SignalingService {
   RoomCryptoKeys? _crypto;
   String _mqttPrefix = '';
 
-  static bool get hasBundledAppKey => _cfAppKey.isNotEmpty;
+  static String get _cleanAppKey => _cfAppKey.trim();
+  static bool get hasBundledAppKey => _cleanAppKey.isNotEmpty;
+  String? get roomHashPrefix =>
+      (_crypto != null && _crypto!.roomHash.length >= 8)
+          ? _crypto!.roomHash.substring(0, 8)
+          : null;
 
   WebSocketChannel? _cfSocket;
   StreamSubscription? _cfSub;
@@ -149,7 +154,7 @@ class SignalingService {
   String _formatCfError(Object err) {
     final s = err.toString();
     if (s.contains('403')) {
-      return _cfAppKey.isEmpty
+      return _cleanAppKey.isEmpty
           ? 'HTTP 403 rejected (CF_APP_KEY not bundled in APK or Origin blocked on server)'
           : 'HTTP 403 rejected (Worker APP_KEY mismatch or Origin check blocking Android)';
     }
@@ -173,9 +178,10 @@ class SignalingService {
 
     final uri = Uri.parse('wss://$_cfHost/ws/${_crypto!.roomHash}');
     try {
+      final appKey = _cleanAppKey;
       final headers = <String, dynamic>{
         'User-Agent': 'P2PRoom-Android/1.0',
-        if (_cfAppKey.isNotEmpty) 'X-App-Key': _cfAppKey,
+        if (appKey.isNotEmpty) 'X-App-Key': appKey,
       };
       final channel = IOWebSocketChannel.connect(
         uri,
@@ -282,14 +288,16 @@ class SignalingService {
           _myPeerId = assignedId;
           onSelfIdAssigned?.call(assignedId);
         }
+        final peers = msg['peers'];
+        final peerListLen = peers is List ? peers.length : 0;
         status = 'connected';
-        statusDetail = 'Encrypted Cloudflare Relay connected';
+        statusDetail =
+            'Encrypted Cloudflare Relay connected ($peerListLen peer(s) in room)';
         onStatusChanged?.call();
 
         // Broadcast our encrypted display name hello to everyone in the room
         _sendCfHello();
 
-        final peers = msg['peers'];
         if (peers is List) {
           for (final p in peers) {
             if (p is String && p.isNotEmpty && p != _myPeerId) {
@@ -315,6 +323,7 @@ class SignalingService {
       } else if (type == 'peer-joined' && msg['id'] is String) {
         final pid = msg['id'] as String;
         if (pid.isEmpty || pid == _myPeerId) return;
+        statusDetail = 'Encrypted Cloudflare Relay connected (peer joined)';
         onPeerSeen?.call(
           pid,
           'Connecting…',
@@ -382,6 +391,8 @@ class SignalingService {
       client.onConnected = () {
         client.subscribe('$_mqttPrefix/presence', MqttQos.atMostOnce);
         client.subscribe('$_mqttPrefix/signal/$_myPeerId', MqttQos.atMostOnce);
+        // Also subscribe to wildcard for legacy/public broker layout safety
+        client.subscribe('$_mqttPrefix/#', MqttQos.atMostOnce);
         status = 'connected';
         statusDetail = 'MQTT connected (${cfg.name})';
         onStatusChanged?.call();
@@ -448,7 +459,7 @@ class SignalingService {
       }
       if (inner == null) return;
 
-      if (topic.endsWith('/presence')) {
+      if (topic.endsWith('/presence') || topic.contains('/presence')) {
         final pid = inner['id'];
         if (pid is! String || pid == _myPeerId) return;
         if (inner['type'] == 'leave') {
