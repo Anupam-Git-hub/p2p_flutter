@@ -94,7 +94,7 @@ class CryptoService {
     final cleanRoom = sanitizeRoomName(room);
     final cleanPass = passphrase.trim();
     return Isolate.run(() {
-      final passwordBytes = utf8.encode('$cleanRoom\u0000$cleanPass');
+      final passwordBytes = utf8.encode('$cleanRoom $cleanPass');
       final saltBytes = utf8.encode('p2p-room-v1:salt:$cleanRoom');
 
       final derivator = PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
