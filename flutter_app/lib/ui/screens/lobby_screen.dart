@@ -25,6 +25,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   late VideoQualityPreset _selectedQuality;
   int _exampleIdx = 0;
   bool _nameError = false;
+  bool _obscurePass = true;
   Timer? _exampleTimer;
 
   static const List<SignalingMode> _rankedModes = [
@@ -38,9 +39,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void initState() {
     super.initState();
-    _roomCtrl = TextEditingController(text: widget.controller.roomName);
-    _selectedMode = widget.controller.signalingMode;
-    _selectedQuality = widget.controller.videoQuality;
+    final c = widget.controller;
+    _roomCtrl = TextEditingController(text: c.roomName);
+    _passCtrl.text = c.passphrase;
+    _selectedMode = c.signalingMode;
+    _selectedQuality = c.videoQuality;
+    c.addListener(_syncFromController);
 
     _exampleTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (mounted && _nameCtrl.text.isEmpty) {
@@ -52,8 +56,25 @@ class _LobbyScreenState extends State<LobbyScreen> {
     });
   }
 
+  void _syncFromController() {
+    if (!mounted) return;
+    final c = widget.controller;
+    if (c.invitePrefilledFromLink) {
+      setState(() {
+        _selectedMode = c.signalingMode;
+        if (c.roomName.isNotEmpty && _roomCtrl.text != c.roomName) {
+          _roomCtrl.text = c.roomName;
+        }
+        if (_passCtrl.text != c.passphrase) {
+          _passCtrl.text = c.passphrase;
+        }
+      });
+    }
+  }
+
   @override
   void dispose() {
+    widget.controller.removeListener(_syncFromController);
     _exampleTimer?.cancel();
     _nameCtrl.dispose();
     _roomCtrl.dispose();
@@ -61,7 +82,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.dispose();
   }
 
-  Future<void> _enter({int initialTab = 0}) async {
+  Future<void> _enter({int initialTab = 1}) async {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _nameError = true);
@@ -86,33 +107,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
       widget.controller.showToast('Clipboard is empty.');
       return;
     }
-    try {
-      final uri = Uri.parse(raw);
-      final fragParams = uri.fragment.isNotEmpty
-          ? Uri.splitQueryString(uri.fragment)
-          : <String, String>{};
-      final qParams = uri.queryParameters;
-
-      final m = fragParams['m'] ?? qParams['m'];
-      final r = fragParams['room'] ?? qParams['room'];
-      final k = fragParams['k'] ?? qParams['k'];
-
-      setState(() {
-        if (m != null && m.isNotEmpty) {
-          _selectedMode = SignalingModeX.fromId(m);
-        }
-        if (r != null && r.isNotEmpty) {
-          _roomCtrl.text = CryptoService.sanitizeRoomName(r);
-        }
-        if (k != null && k.isNotEmpty) {
-          _passCtrl.text = k;
-        }
-      });
-      widget.controller.showToast('Invite room settings loaded from link.');
-    } catch (_) {
-      widget.controller.showToast('Could not parse room link from clipboard.');
-    }
+    widget.controller.applyInviteLink(raw);
+    _syncFromController();
   }
+
+  Color _toneColor(SignalingMode m) => switch (m) {
+        SignalingMode.cf => AppTheme.accent,
+        SignalingMode.manual => const Color(0xFF3B82F6),
+        SignalingMode.mqttEnc => const Color(0xFF71717A),
+        SignalingMode.mqtt => const Color(0xFFF59E0B),
+        SignalingMode.nearby => const Color(0xFF06B6D4),
+      };
 
   void _openModeSelector() {
     final isDark = widget.controller.darkMode;
@@ -148,19 +153,16 @@ class _LobbyScreenState extends State<LobbyScreen> {
               const SizedBox(height: 12),
               ..._rankedModes.map((m) {
                 final selected = m == _selectedMode;
-                final toneColor = switch (m) {
-                  SignalingMode.cf => AppTheme.accent,
-                  SignalingMode.manual => const Color(0xFF3B82F6),
-                  SignalingMode.mqttEnc => const Color(0xFF71717A),
-                  SignalingMode.mqtt => const Color(0xFFF59E0B),
-                  SignalingMode.nearby => const Color(0xFF06B6D4),
-                };
+                final toneColor = _toneColor(m);
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(14),
                     onTap: () {
-                      setState(() => _selectedMode = m);
+                      setState(() {
+                        _selectedMode = m;
+                        widget.controller.signalingMode = m;
+                      });
                       Navigator.pop(ctx);
                     },
                     child: Container(
@@ -240,6 +242,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     final isDark = c.darkMode;
     final prevName = c.savedDisplayName;
     final activeExample = CryptoService.exampleDisplayNames[_exampleIdx];
+    final tone = _toneColor(_selectedMode);
 
     return Scaffold(
       body: SafeArea(
@@ -294,7 +297,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Step into a shared or private room with no account. Pick how devices find each other—over Internet, Bluetooth/Wi-Fi Nearby, or QR.',
+              'Step into a shared or private room with no account, or transfer offline nearby over Bluetooth, Wi-Fi Direct, and Hotspot.',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B),
                     height: 1.45,
@@ -314,7 +317,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Video, voice, large file streaming, nearby BT/Wi-Fi & live map ready.',
+                    'Web & Android interoperable · Video, voice, files, map & games.',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -353,9 +356,31 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       'Choose a display name, connection method, and room.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
+                    if (c.invitePrefilledFromLink)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 7),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            color: AppTheme.accent.withValues(alpha: 0.12),
+                            border: Border.all(
+                                color: AppTheme.accent.withValues(alpha: 0.35)),
+                          ),
+                          child: const Text(
+                            'Prefilled from invite link. Enter your name to join.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.accent,
+                            ),
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 16),
 
-                    // Display name with animated HTML example placeholders (`gn`)
+                    // Display name with animated HTML example placeholders
                     Row(
                       children: const [
                         Text(
@@ -516,6 +541,61 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       ),
                     ),
 
+                    // HTML method detail card
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: tone.withValues(alpha: 0.06),
+                        border: Border.all(color: tone.withValues(alpha: 0.25)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _selectedMode.summary,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Works: ${_selectedMode.worksIn}',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(fontSize: 11.5),
+                          ),
+                          Text(
+                            'May fail: ${_selectedMode.mayFailIn}',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(fontSize: 11.5),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _selectedMode.limitSummary,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: tone,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'STUN only (no TURN): relays are used only to find peers; media is direct peer-to-peer.',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(fontSize: 11),
+                    ),
+
                     if (_selectedMode.usesRoom) ...[
                       const SizedBox(height: 14),
                       Row(
@@ -524,7 +604,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           Text(
                             _selectedMode == SignalingMode.nearby
                                 ? 'Nearby Group Tag'
-                                : 'Room name',
+                                : 'Room code',
                             style: const TextStyle(
                                 fontSize: 13, fontWeight: FontWeight.w600),
                           ),
@@ -544,8 +624,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               minimumSize: Size.zero,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            child: const Text('Randomize',
-                                style: TextStyle(fontSize: 12)),
+                            child: Text(
+                              _selectedMode.requiresCrypto
+                                  ? 'Generate room & key'
+                                  : 'Generate',
+                              style: const TextStyle(fontSize: 12),
+                            ),
                           ),
                         ],
                       ),
@@ -568,25 +652,92 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       const SizedBox(height: 6),
                       TextField(
                         controller: _passCtrl,
-                        obscureText: true,
-                        decoration: const InputDecoration(
-                          hintText: 'Leave empty unless room uses a password',
+                        obscureText: _obscurePass,
+                        decoration: InputDecoration(
+                          hintText: 'Leave empty unless room uses a key',
+                          suffixIcon: IconButton(
+                            onPressed: () =>
+                                setState(() => _obscurePass = !_obscurePass),
+                            icon: Icon(
+                              _obscurePass
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                              size: 19,
+                            ),
+                          ),
                         ),
                       ),
                     ],
 
+                    // HTML 4-button Quality selector
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<VideoQualityPreset>(
-                      initialValue: _selectedQuality,
-                      decoration:
-                          const InputDecoration(labelText: 'Video quality'),
-                      items: VideoQualityPreset.values
-                          .map((q) => DropdownMenuItem(
-                              value: q, child: Text(q.label)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _selectedQuality = v);
-                      },
+                    const Text(
+                      'Quality',
+                      style:
+                          TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: VideoQualityPreset.values.map((q) {
+                        final selected = _selectedQuality == q;
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              right: q == VideoQualityPreset.q720p ? 0 : 6,
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () =>
+                                  setState(() => _selectedQuality = q),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    vertical: 8, horizontal: 4),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: selected
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Theme.of(context).dividerColor,
+                                    width: selected ? 1.5 : 1,
+                                  ),
+                                  color: selected
+                                      ? Theme.of(context)
+                                          .colorScheme
+                                          .primary
+                                          .withValues(alpha: 0.1)
+                                      : Colors.transparent,
+                                ),
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      q.shortLabel,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: selected
+                                            ? Theme.of(context)
+                                                .colorScheme
+                                                .primary
+                                            : null,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      q.bitrateLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(fontSize: 10),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
                     ),
                     const SizedBox(height: 18),
 

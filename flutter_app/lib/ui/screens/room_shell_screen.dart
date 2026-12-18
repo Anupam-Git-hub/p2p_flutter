@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
 import '../../services/crypto_service.dart';
+import '../../services/signaling_service.dart';
 import '../tabs/call_tab.dart';
 import '../tabs/chat_tab.dart';
 import '../tabs/file_share_tab.dart';
@@ -15,15 +17,98 @@ class RoomShellScreen extends StatelessWidget {
   final AppController controller;
   const RoomShellScreen({super.key, required this.controller});
 
-  void _copyRoomLink() {
-    final m = controller.signalingMode.id;
-    final r = Uri.encodeComponent(controller.roomName);
-    final k = controller.passphrase.trim();
-    final hash = k.isNotEmpty && controller.signalingMode.requiresCrypto
-        ? 'm=$m&room=$r&k=${Uri.encodeComponent(k)}'
-        : 'm=$m&room=$r';
-    Clipboard.setData(ClipboardData(text: '#$hash'));
-    controller.showToast('Copied room link parameters (#$hash)');
+  void _openShareSheet(BuildContext context) {
+    final siteCtrl = TextEditingController(text: controller.webSiteBaseUrl);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          18,
+          20,
+          MediaQuery.of(ctx).viewInsets.bottom + 20,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Share Room (Web + App)',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Share an app deep link (opens P2P Room app directly) or your website room link.',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: siteCtrl,
+              decoration: InputDecoration(
+                labelText: 'Website URL (optional)',
+                hintText: 'https://your-site.example/p2p-room.html',
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.save_outlined),
+                  tooltip: 'Save website URL',
+                  onPressed: () {
+                    controller.setWebSiteBaseUrl(siteCtrl.text);
+                    controller.showToast('Website URL saved for invite links.');
+                  },
+                ),
+              ),
+              onSubmitted: controller.setWebSiteBaseUrl,
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: () {
+                controller.setWebSiteBaseUrl(siteCtrl.text);
+                final appUrl = controller.buildAppDeepLink();
+                final webUrl = controller.buildWebsiteOrHashInvite();
+                final msg = controller.webSiteBaseUrl.isNotEmpty
+                    ? 'Join my P2P Room:\nApp: $appUrl\nWeb: $webUrl'
+                    : 'Join my P2P Room:\nApp link: $appUrl\nWeb hash: $webUrl';
+                Navigator.pop(ctx);
+                Share.share(msg, subject: 'Join P2P Room: ${controller.roomName}');
+              },
+              icon: const Icon(Icons.share),
+              label: const Text('Share Invite (Web + App Link)'),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      final link = controller.buildAppDeepLink();
+                      Clipboard.setData(ClipboardData(text: link));
+                      Navigator.pop(ctx);
+                      controller.showToast('Copied app link ($link)');
+                    },
+                    icon: const Icon(Icons.android, size: 17),
+                    label: const Text('Copy App Link'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      controller.setWebSiteBaseUrl(siteCtrl.text);
+                      final link = controller.buildWebsiteOrHashInvite();
+                      Clipboard.setData(ClipboardData(text: link));
+                      Navigator.pop(ctx);
+                      controller.showToast('Copied web invite ($link)');
+                    },
+                    icon: const Icon(Icons.language, size: 17),
+                    label: const Text('Copy Web Link'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _openInspector(BuildContext context) {
@@ -43,9 +128,12 @@ class RoomShellScreen extends StatelessWidget {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: _copyRoomLink,
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _openShareSheet(context);
+                  },
                   icon: const Icon(Icons.copy, size: 16),
-                  label: const Text('Copy Invite'),
+                  label: const Text('Invite'),
                 ),
               ],
             ),
@@ -53,6 +141,16 @@ class RoomShellScreen extends StatelessWidget {
             Text('Mode: ${controller.signalingMode.title}'),
             Text(
                 'Status: ${controller.signaling.statusDetail ?? controller.signaling.status}'),
+            if (controller.signalingMode == SignalingMode.cf)
+              Text(
+                'Cloudflare App Key: ${SignalingService.hasBundledAppKey ? 'Bundled (X-App-Key sent)' : 'Not bundled in APK (missing CF_APP_KEY secret)'}',
+                style: TextStyle(
+                  color: SignalingService.hasBundledAppKey
+                      ? const Color(0xFF10B981)
+                      : Colors.amber,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             Text('Room: ${CryptoService.sanitizeRoomName(controller.roomName)}'),
             Text('Your Peer ID: ${controller.myPeerId}'),
             const Divider(height: 22),
@@ -63,7 +161,10 @@ class RoomShellScreen extends StatelessWidget {
             ...controller.peers.values.map((p) => ListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(p.name),
-                  subtitle: Text('${p.via.join(' · ')} · ${p.connectionState}'),
+                  subtitle: Text(
+                    '${p.via.join(' · ')} · ${p.connectionState}'
+                    '${p.latencyMs > 0 ? ' · Direct ${p.latencyMs} ms' : ''}',
+                  ),
                   trailing: Icon(
                     p.isConnected ? Icons.check_circle : Icons.sync,
                     color: p.isConnected ? Colors.green : Colors.amber,
@@ -94,6 +195,8 @@ class RoomShellScreen extends StatelessWidget {
       GameTab(controller: c),
     ];
 
+    final sigError = c.signaling.status == 'error';
+
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 14,
@@ -107,16 +210,20 @@ class RoomShellScreen extends StatelessWidget {
               style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
             ),
             Text(
-              '${c.signalingMode.badge} · ${c.peers.length} peer(s)',
-              style: Theme.of(context).textTheme.bodySmall,
+              sigError
+                  ? 'Relay error · Tap (i) for details'
+                  : '${c.signalingMode.badge} · ${c.peers.length} peer(s)',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: sigError ? Colors.redAccent : null,
+                  ),
             ),
           ],
         ),
         actions: [
           IconButton(
-            onPressed: _copyRoomLink,
+            onPressed: () => _openShareSheet(context),
             icon: const Icon(Icons.share_outlined),
-            tooltip: 'Copy Room Invite',
+            tooltip: 'Share Room Invite',
           ),
           IconButton(
             onPressed: () => _openQrPairing(context),
@@ -125,7 +232,10 @@ class RoomShellScreen extends StatelessWidget {
           ),
           IconButton(
             onPressed: () => _openInspector(context),
-            icon: const Icon(Icons.info_outline),
+            icon: Icon(
+              Icons.info_outline,
+              color: sigError ? Colors.redAccent : null,
+            ),
             tooltip: 'Connection Inspector',
           ),
           IconButton(
@@ -141,6 +251,29 @@ class RoomShellScreen extends StatelessWidget {
       ),
       body: Column(
         children: [
+          if (sigError && c.signaling.statusDetail != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              color: Colors.red.withValues(alpha: 0.14),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      size: 18, color: Colors.redAccent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      c.signaling.statusDetail!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           if (c.incomingCall != null)
             MaterialBanner(
               content: Text(
@@ -156,6 +289,26 @@ class RoomShellScreen extends StatelessWidget {
                 FilledButton(
                   onPressed: c.acceptIncomingCall,
                   child: const Text('Accept'),
+                ),
+              ],
+            ),
+
+          if (c.incomingTttInvite != null)
+            MaterialBanner(
+              content: Text(
+                '${c.incomingTttInvite!.peerName} challenged you to Tic-Tac-Toe (${c.incomingTttInvite!.variant.name})',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              leading:
+                  const Icon(Icons.sports_esports, color: Color(0xFF3B82F6)),
+              actions: [
+                TextButton(
+                  onPressed: c.declineIncomingTttInvite,
+                  child: const Text('Decline'),
+                ),
+                FilledButton(
+                  onPressed: c.acceptIncomingTttInvite,
+                  child: const Text('Play'),
                 ),
               ],
             ),

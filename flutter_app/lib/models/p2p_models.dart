@@ -79,9 +79,68 @@ extension SignalingModeX on SignalingMode {
       case SignalingMode.mqttEnc:
         return '#3 · Good';
       case SignalingMode.mqtt:
-        return '#4 · Legacy';
+        return '#4 · Least preferred';
       case SignalingMode.nearby:
-        return '#5 · Offline';
+        return '#5 · Offline (App only)';
+    }
+  }
+
+  String get summary {
+    switch (this) {
+      case SignalingMode.cf:
+        return 'Private WebSocket relay. Room, name, and passphrase stay encrypted.';
+      case SignalingMode.manual:
+        return 'Pair via link, code, or QR — no server contacted.';
+      case SignalingMode.mqttEnc:
+        return 'Shared MQTT backup with encrypted handshakes.';
+      case SignalingMode.mqtt:
+        return 'Open MQTT for older copies of the web file. Not private.';
+      case SignalingMode.nearby:
+        return 'Offline Bluetooth, Wi-Fi Direct & Mobile Hotspot transfer (no internet needed).';
+    }
+  }
+
+  String get worksIn {
+    switch (this) {
+      case SignalingMode.cf:
+        return 'Everyday Wi-Fi & mobile (WSS/HTTPS). Media stays direct P2P.';
+      case SignalingMode.manual:
+        return 'Same Wi-Fi (even offline) or any chat app; web & Android.';
+      case SignalingMode.mqttEnc:
+        return 'Backup when Cloudflare is down or full.';
+      case SignalingMode.mqtt:
+        return 'Older copies or HTTP-only; avoid for private rooms or live map.';
+      case SignalingMode.nearby:
+        return 'Android-to-Android nearby sharing, plus Same Wi-Fi / Hotspot LAN.';
+    }
+  }
+
+  String get mayFailIn {
+    switch (this) {
+      case SignalingMode.cf:
+        return 'Offline, full room, missing App Key, or daily quota reached.';
+      case SignalingMode.manual:
+        return 'Must pair each peer manually; no reusable room link.';
+      case SignalingMode.mqttEnc:
+        return 'Broker drops, throttling, or blocked MQTT ports.';
+      case SignalingMode.mqtt:
+        return 'Broker drops or blocked ports; room & names are public.';
+      case SignalingMode.nearby:
+        return 'Web browser peers (browsers cannot use Bluetooth/Wi-Fi Direct Nearby).';
+    }
+  }
+
+  String get limitSummary {
+    switch (this) {
+      case SignalingMode.cf:
+        return '100k req/day · 13k GB-s/day (00:00 UTC) · max 16/room';
+      case SignalingMode.manual:
+        return 'No daily limit';
+      case SignalingMode.mqttEnc:
+      case SignalingMode.mqtt:
+        return 'No personal quota · fair-use';
+      case SignalingMode.nearby:
+        return 'No server · No internet required';
     }
   }
 
@@ -107,25 +166,40 @@ extension VideoQualityPresetX on VideoQualityPreset {
     }
   }
 
-  String get label {
+  String get shortLabel {
     switch (this) {
       case VideoQualityPreset.auto:
         return 'Auto';
       case VideoQualityPreset.q240p:
-        return '240p · Low Data';
+        return '240p';
       case VideoQualityPreset.q480p:
-        return '480p · Balanced';
+        return '480p';
       case VideoQualityPreset.q720p:
-        return '720p · HD';
+        return '720p';
     }
   }
+
+  String get bitrateLabel {
+    switch (this) {
+      case VideoQualityPreset.auto:
+        return 'Adaptive';
+      case VideoQualityPreset.q240p:
+        return '250 kbps';
+      case VideoQualityPreset.q480p:
+        return '500 kbps';
+      case VideoQualityPreset.q720p:
+        return '1.2 Mbps';
+    }
+  }
+
+  String get label => '$shortLabel · $bitrateLabel';
 
   int get width {
     switch (this) {
       case VideoQualityPreset.q240p:
-        return 426;
+        return 320;
       case VideoQualityPreset.q480p:
-        return 854;
+        return 640;
       case VideoQualityPreset.q720p:
       case VideoQualityPreset.auto:
         return 1280;
@@ -362,6 +436,7 @@ class LocationPin {
 
 enum MapTileStyle {
   esriImagery,
+  esriHybrid,
   esriStreet,
   openStreetMap,
   openTopoMap,
@@ -371,19 +446,22 @@ extension MapTileStyleX on MapTileStyle {
   String get label {
     switch (this) {
       case MapTileStyle.esriImagery:
-        return 'Satellite (Esri)';
+        return 'Satellite';
+      case MapTileStyle.esriHybrid:
+        return 'Hybrid';
       case MapTileStyle.esriStreet:
-        return 'Street (Esri)';
+        return 'Street';
       case MapTileStyle.openStreetMap:
         return 'OpenStreetMap';
       case MapTileStyle.openTopoMap:
-        return 'Topo Map';
+        return 'Topo';
     }
   }
 
   String get urlTemplate {
     switch (this) {
       case MapTileStyle.esriImagery:
+      case MapTileStyle.esriHybrid:
         return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
       case MapTileStyle.esriStreet:
         return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
@@ -393,6 +471,13 @@ extension MapTileStyleX on MapTileStyle {
         return 'https://a.tile.opentopomap.org/{z}/{x}/{y}.png';
     }
   }
+
+  String? get overlayUrlTemplate {
+    if (this == MapTileStyle.esriHybrid) {
+      return 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+    }
+    return null;
+  }
 }
 
 enum TttMode { peer, bot, local }
@@ -401,7 +486,22 @@ enum TttVariant { classic, infinity }
 
 enum TttDifficulty { easy, medium, hard }
 
+class TttInvite {
+  final String gameId;
+  final String peerId;
+  final String peerName;
+  final TttVariant variant;
+
+  const TttInvite({
+    required this.gameId,
+    required this.peerId,
+    required this.peerName,
+    required this.variant,
+  });
+}
+
 class TttGameState {
+  final String gameId;
   final TttMode mode;
   final TttVariant variant;
   final TttDifficulty difficulty;
@@ -418,8 +518,12 @@ class TttGameState {
   final int oScore;
   final int draws;
   final int round;
+  final int seq;
+  final bool rematchMe;
+  final bool rematchPeer;
 
   const TttGameState({
+    this.gameId = '',
     this.mode = TttMode.bot,
     this.variant = TttVariant.classic,
     this.difficulty = TttDifficulty.medium,
@@ -436,6 +540,9 @@ class TttGameState {
     this.oScore = 0,
     this.draws = 0,
     this.round = 1,
+    this.seq = 0,
+    this.rematchMe = false,
+    this.rematchPeer = false,
   });
 
   int? get fadingIndex {
@@ -446,6 +553,7 @@ class TttGameState {
   }
 
   TttGameState copyWith({
+    String? gameId,
     TttMode? mode,
     TttVariant? variant,
     TttDifficulty? difficulty,
@@ -464,8 +572,12 @@ class TttGameState {
     int? oScore,
     int? draws,
     int? round,
+    int? seq,
+    bool? rematchMe,
+    bool? rematchPeer,
   }) {
     return TttGameState(
+      gameId: gameId ?? this.gameId,
       mode: mode ?? this.mode,
       variant: variant ?? this.variant,
       difficulty: difficulty ?? this.difficulty,
@@ -482,6 +594,9 @@ class TttGameState {
       oScore: oScore ?? this.oScore,
       draws: draws ?? this.draws,
       round: round ?? this.round,
+      seq: seq ?? this.seq,
+      rematchMe: rematchMe ?? this.rematchMe,
+      rematchPeer: rematchPeer ?? this.rematchPeer,
     );
   }
 }

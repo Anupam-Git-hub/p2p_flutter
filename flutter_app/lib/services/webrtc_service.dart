@@ -109,9 +109,13 @@ class WebRtcService {
   final Map<String, _IncomingStreamState> _incomingByStreamKey = {}; // peerId:streamId
   final Map<String, _IncomingStreamState> _incomingByTransferKey = {}; // peerId:transferId
 
+  Timer? _dcPingTimer;
+  final Map<String, _JsonChunkState> _incomingJsonChunks = {};
+
   Future<void> Function(String peerId, Map<String, dynamic> signal)? onSendSignal;
   void Function(String peerId, String state)? onPeerConnectionState;
   void Function(String peerId, bool open)? onDataChannelState;
+  void Function(String peerId, int rttMs)? onPeerLatency;
   void Function(String peerId, Map<String, dynamic> json)? onChatChannelJson;
   void Function(String peerId, MediaStream? stream)? onRemoteStreamChanged;
   void Function(
@@ -202,9 +206,37 @@ class WebRtcService {
     }
   }
 
+  void _ensurePingTimer() {
+    if (_dcPingTimer != null) return;
+    _dcPingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final s in _sessions.values) {
+        if (s.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen) {
+          sendChatJson(s.peerId, {'type': 'ping', 't': now});
+        }
+      }
+    });
+  }
+
+  void _sendDcCaps(String peerId) {
+    sendChatJson(peerId, {
+      'type': 'dc-caps',
+      'rtcSignal': true,
+      'binFile': true,
+      'binV': 2,
+      'gzip': false,
+    });
+  }
+
   void _wireDataChannel(_RtcPeerSession session, RTCDataChannel dc) {
     if (dc.label == 'file') {
       session.fileDc = dc;
+      dc.onDataChannelState = (state) {
+        if (state == RTCDataChannelState.RTCDataChannelOpen &&
+            session.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen) {
+          _sendDcCaps(session.peerId);
+        }
+      };
       dc.onMessage = (msg) {
         if (msg.isBinary) {
           _handleBinaryFileChunk(session.peerId, msg.binary);
@@ -218,16 +250,19 @@ class WebRtcService {
       final isOpen = state == RTCDataChannelState.RTCDataChannelOpen;
       onDataChannelState?.call(session.peerId, isOpen);
       if (isOpen) {
+        _ensurePingTimer();
+        _sendDcCaps(session.peerId);
         sendChatJson(session.peerId, {
-          'type': 'dc-caps',
-          'rtcSignal': true,
-          'binFile': true,
+          'type': 'ping',
+          't': DateTime.now().millisecondsSinceEpoch,
         });
       }
     };
 
     if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
       onDataChannelState?.call(session.peerId, true);
+      _ensurePingTimer();
+      _sendDcCaps(session.peerId);
     }
 
     dc.onMessage = (msg) {
@@ -243,6 +278,20 @@ class WebRtcService {
 
   void _handleControlOrChatMessage(String peerId, Map<String, dynamic> msg) {
     final type = msg['type'];
+    if (type == 'ping') {
+      if (msg['t'] != null) {
+        sendChatJson(peerId, {'type': 'pong', 't': msg['t']});
+      }
+      return;
+    }
+    if (type == 'pong') {
+      final t = (msg['t'] as num?)?.toInt();
+      if (t != null) {
+        final rtt = (DateTime.now().millisecondsSinceEpoch - t).clamp(0, 60000);
+        onPeerLatency?.call(peerId, rtt);
+      }
+      return;
+    }
     if (type == 'rtc-signal') {
       final inner = msg['payload'];
       if (inner is Map<String, dynamic>) {
@@ -250,9 +299,17 @@ class WebRtcService {
       }
       return;
     }
+    if (type == 'file-start') {
+      _handleJsonFileStart(peerId, msg);
+      return;
+    }
+    if (type == 'file-chunk') {
+      unawaited(_handleJsonFileChunk(peerId, msg));
+      return;
+    }
     if (type == 'file-bin-ready') {
       final tid = msg['transferId'] as String? ?? '';
-      final sid = msg['streamId'] as int?;
+      final sid = (msg['streamId'] as num?)?.toInt();
       final c = _pendingBinReady.remove('$peerId:$tid');
       if (c != null && !c.isCompleted) {
         c.complete((sid != null && sid > 0) ? sid : null);
@@ -293,6 +350,104 @@ class WebRtcService {
       return;
     }
     onChatChannelJson?.call(peerId, msg);
+  }
+
+  void _handleJsonFileStart(String peerId, Map<String, dynamic> msg) {
+    final tid = (msg['transferId'] as String? ?? '').trim();
+    final totalChunks = (msg['totalChunks'] as num?)?.toInt() ?? 0;
+    final size = (msg['size'] as num?)?.toInt() ?? 0;
+    if (tid.isEmpty || totalChunks <= 0 || totalChunks > 2000 || size < 0) return;
+
+    final fileName = (msg['fileName'] as String?) ?? 'file';
+    final mimeType =
+        (msg['mimeType'] as String?) ?? 'application/octet-stream';
+    final thread = msg['scope'] == 'dm' ? peerId : 'room';
+    _incomingJsonChunks['$peerId:$tid'] = _JsonChunkState(
+      transferId: tid,
+      peerId: peerId,
+      fileName: fileName,
+      mimeType: mimeType,
+      thread: thread,
+      totalBytes: size,
+      totalChunks: totalChunks,
+    );
+  }
+
+  Future<void> _handleJsonFileChunk(
+      String peerId, Map<String, dynamic> msg) async {
+    final tid = (msg['transferId'] as String? ?? '').trim();
+    final index = (msg['index'] as num?)?.toInt() ?? -1;
+    final data = msg['data'] as String? ?? '';
+    final key = '$peerId:$tid';
+    final state = _incomingJsonChunks[key];
+    if (state == null || index < 0 || index >= state.totalChunks) return;
+
+    if (state.chunks[index] == null) {
+      state.chunks[index] = data;
+      state.got += 1;
+    }
+
+    if (state.got < state.totalChunks) {
+      final approxReceived =
+          ((state.totalBytes * state.got) / state.totalChunks).round();
+      onTransferProgress?.call(
+        tid,
+        peerId,
+        state.fileName,
+        state.mimeType,
+        state.thread,
+        approxReceived,
+        state.totalBytes,
+        0,
+        true,
+        false,
+        null,
+        null,
+      );
+      return;
+    }
+
+    _incomingJsonChunks.remove(key);
+    try {
+      final bytes = base64Decode(state.chunks.join());
+      final dir = await getApplicationDocumentsDirectory();
+      final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
+      if (!await saveDir.exists()) await saveDir.create(recursive: true);
+      final safeName = state.fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final outFile = File(
+        p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$safeName'),
+      );
+      await outFile.writeAsBytes(bytes, flush: true);
+      onTransferProgress?.call(
+        tid,
+        peerId,
+        state.fileName,
+        state.mimeType,
+        state.thread,
+        bytes.length,
+        bytes.length,
+        0,
+        true,
+        true,
+        outFile.path,
+        null,
+      );
+    } catch (e) {
+      onTransferProgress?.call(
+        tid,
+        peerId,
+        state.fileName,
+        state.mimeType,
+        state.thread,
+        0,
+        state.totalBytes,
+        0,
+        true,
+        false,
+        null,
+        'Failed to decode incoming file: $e',
+      );
+    }
   }
 
   Future<void> _negotiateWithPeer(_RtcPeerSession session) async {
@@ -906,9 +1061,34 @@ class WebRtcService {
   }
 
   Future<void> disposeAll() async {
+    _dcPingTimer?.cancel();
+    _dcPingTimer = null;
+    _incomingJsonChunks.clear();
     for (final pid in _sessions.keys.toList()) {
       await closePeer(pid);
     }
     await stopLocalMedia();
   }
+}
+
+class _JsonChunkState {
+  final String transferId;
+  final String peerId;
+  final String fileName;
+  final String mimeType;
+  final String thread;
+  final int totalBytes;
+  final int totalChunks;
+  final List<String?> chunks;
+  int got = 0;
+
+  _JsonChunkState({
+    required this.transferId,
+    required this.peerId,
+    required this.fileName,
+    required this.mimeType,
+    required this.thread,
+    required this.totalBytes,
+    required this.totalChunks,
+  }) : chunks = List<String?>.filled(totalChunks, null);
 }

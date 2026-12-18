@@ -18,9 +18,15 @@ class ChatTab extends StatefulWidget {
 }
 
 class _ChatTabState extends State<ChatTab> {
+  static const List<String> _emojis = [
+    '😀', '😂', '😍', '👍', '🙏', '🎉', '🔥', '😢', '😮', '❤️',
+    '👏', '🤝', '✨', '🚀', '💯', '👌', '🤔', '😎', '🙌', '📍',
+  ];
+
   final _inputCtrl = TextEditingController();
   final _audioPlayer = AudioPlayer();
   String? _playingId;
+  bool _showEmojis = false;
 
   @override
   void dispose() {
@@ -62,6 +68,7 @@ class _ChatTabState extends State<ChatTab> {
     final threadMsgs = c.messages
         .where((m) => m.thread == c.activeChatThread)
         .toList();
+    final typingNames = c.typingNamesForThread(c.activeChatThread);
 
     return Column(
       children: [
@@ -101,11 +108,28 @@ class _ChatTabState extends State<ChatTab> {
         Expanded(
           child: threadMsgs.isEmpty
               ? Center(
-                  child: Text(
-                    c.peers.isEmpty
-                        ? 'Waiting for peers to join...'
-                        : 'Say hello or send a voice note / file!',
-                    style: Theme.of(context).textTheme.bodySmall,
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          c.activeChatThread == 'room'
+                              ? 'Shared room is ready'
+                              : 'Private conversation',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 14),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          c.peers.isEmpty
+                              ? 'Waiting for peers to join...'
+                              : 'Say hello, send a voice note, or attach any file.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
                   ),
                 )
               : ListView.builder(
@@ -214,13 +238,67 @@ class _ChatTabState extends State<ChatTab> {
                 ),
         ),
 
-        // Quick Composer Bar
+        if (typingNames.isNotEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Text(
+              '${typingNames.join(', ')} ${typingNames.length == 1 ? 'is' : 'are'} typing…',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontStyle: FontStyle.italic,
+                  ),
+            ),
+          ),
+
+        if (_showEmojis)
+          Container(
+            height: 50,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(color: Theme.of(context).dividerColor),
+              ),
+            ),
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: _emojis
+                  .map((e) => InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          final txt = _inputCtrl.text + e;
+                          _inputCtrl.value = TextEditingValue(
+                            text: txt,
+                            selection:
+                                TextSelection.collapsed(offset: txt.length),
+                          );
+                          c.notifyTyping(true);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 10),
+                          child: Text(e, style: const TextStyle(fontSize: 22)),
+                        ),
+                      ))
+                  .toList(),
+            ),
+          ),
+
+        // Quick Composer Bar matching HTML
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+            padding: const EdgeInsets.fromLTRB(6, 6, 10, 10),
             child: Row(
               children: [
+                IconButton(
+                  onPressed: () => setState(() => _showEmojis = !_showEmojis),
+                  icon: Icon(
+                    _showEmojis
+                        ? Icons.keyboard_alt_outlined
+                        : Icons.sentiment_satisfied_alt_outlined,
+                  ),
+                  tooltip: 'Emoji',
+                ),
                 IconButton(
                   onPressed: _attachFile,
                   icon: const Icon(Icons.attach_file),
@@ -243,6 +321,7 @@ class _ChatTabState extends State<ChatTab> {
                       hintText: 'Message...',
                       isDense: true,
                     ),
+                    onChanged: (v) => c.notifyTyping(v.trim().isNotEmpty),
                     onSubmitted: (v) {
                       c.sendChatMessage(v);
                       _inputCtrl.clear();
@@ -254,6 +333,7 @@ class _ChatTabState extends State<ChatTab> {
                   onPressed: () {
                     c.sendChatMessage(_inputCtrl.text);
                     _inputCtrl.clear();
+                    if (_showEmojis) setState(() => _showEmojis = false);
                   },
                   icon: const Icon(Icons.send_rounded),
                 ),

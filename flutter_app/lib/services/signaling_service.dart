@@ -43,10 +43,15 @@ class SignalingService {
   RoomCryptoKeys? _crypto;
   String _mqttPrefix = '';
 
+  static bool get hasBundledAppKey => _cfAppKey.isNotEmpty;
+
   WebSocketChannel? _cfSocket;
   StreamSubscription? _cfSub;
   Timer? _cfPingTimer;
   Timer? _cfReconnectTimer;
+  int _cfAttempts = 0;
+  bool _cfHadConnection = false;
+  String? _lastCfError;
 
   final List<({String name, MqttServerClient client})> _mqttClients = [];
   Timer? _mqttPresenceTimer;
@@ -76,6 +81,9 @@ class SignalingService {
     _myName = myName;
     _room = CryptoService.sanitizeRoomName(room);
     _seenMids.clear();
+    _cfAttempts = 0;
+    _cfHadConnection = false;
+    _lastCfError = null;
 
     if (mode.requiresCrypto) {
       status = 'connecting';
@@ -121,6 +129,9 @@ class SignalingService {
       await _cfSocket?.sink.close();
     } catch (_) {}
     _cfSocket = null;
+    _cfAttempts = 0;
+    _cfHadConnection = false;
+    _lastCfError = null;
 
     for (final entry in _mqttClients) {
       try {
@@ -135,10 +146,29 @@ class SignalingService {
     onStatusChanged?.call();
   }
 
+  String _formatCfError(Object err) {
+    final s = err.toString();
+    if (s.contains('403')) {
+      return _cfAppKey.isEmpty
+          ? 'HTTP 403 rejected (CF_APP_KEY not bundled in APK or Origin blocked on server)'
+          : 'HTTP 403 rejected (Worker APP_KEY mismatch or Origin check blocking Android)';
+    }
+    if (s.contains('401')) {
+      return 'HTTP 401 unauthorized from Cloudflare relay';
+    }
+    if (s.contains('429')) {
+      return 'HTTP 429 rate/quota limit reached on Cloudflare relay';
+    }
+    return s.length > 140 ? '${s.substring(0, 140)}…' : s;
+  }
+
   void _connectCloudflare() {
     if (_crypto == null) return;
-    status = 'connecting';
-    statusDetail = 'Connecting to Cloudflare Relay...';
+    _cfAttempts += 1;
+    status = _lastCfError != null && _cfAttempts > 1 ? 'error' : 'connecting';
+    statusDetail = _lastCfError != null && _cfAttempts > 1
+        ? 'Cloudflare retry #$_cfAttempts (${_lastCfError!})'
+        : 'Connecting to Cloudflare Relay...';
     onStatusChanged?.call();
 
     final uri = Uri.parse('wss://$_cfHost/ws/${_crypto!.roomHash}');
@@ -157,22 +187,38 @@ class SignalingService {
         onDone: () {
           _cfPingTimer?.cancel();
           if (_mode == SignalingMode.cf && _crypto != null) {
-            status = 'connecting';
-            statusDetail = 'Reconnecting to Cloudflare Relay...';
+            if (_lastCfError != null && _cfAttempts >= 2) {
+              status = 'error';
+              statusDetail = _lastCfError;
+              if (_cfAttempts == 2) {
+                onToast?.call(
+                  'Cloudflare WebSocket failed ($_lastCfError). Try switching to Encrypted MQTT.',
+                );
+              }
+            } else {
+              status = 'connecting';
+              statusDetail = _lastCfError ?? 'Reconnecting to Cloudflare Relay...';
+            }
             onStatusChanged?.call();
+            final delaySec = (_cfAttempts >= 3 ? 6 : 3);
             _cfReconnectTimer?.cancel();
-            _cfReconnectTimer = Timer(const Duration(seconds: 3), _connectCloudflare);
+            _cfReconnectTimer =
+                Timer(Duration(seconds: delaySec), _connectCloudflare);
           }
         },
         onError: (err) {
           _cfPingTimer?.cancel();
+          _lastCfError = _formatCfError(err);
           status = 'error';
-          statusDetail = 'Cloudflare relay error ($err)';
+          statusDetail = _lastCfError;
           onStatusChanged?.call();
         },
       );
 
       unawaited(channel.ready.then((_) {
+        _cfHadConnection = true;
+        _cfAttempts = 0;
+        _lastCfError = null;
         // HTML sends plain string "ping" every 25s once socket is open
         _cfPingTimer?.cancel();
         _cfPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
@@ -181,13 +227,20 @@ class SignalingService {
           } catch (_) {}
         });
       }).catchError((err) {
+        _lastCfError = _formatCfError(err);
         status = 'error';
-        statusDetail = 'Cloudflare handshake failed ($err)';
+        statusDetail = _lastCfError;
+        if (_cfAttempts == 2 && !_cfHadConnection) {
+          onToast?.call(
+            'Cloudflare blocked or unreachable ($_lastCfError). Try Encrypted MQTT.',
+          );
+        }
         onStatusChanged?.call();
       }));
     } catch (e) {
+      _lastCfError = _formatCfError(e);
       status = 'error';
-      statusDetail = 'WebSocket error: $e';
+      statusDetail = _lastCfError;
       onStatusChanged?.call();
     }
   }

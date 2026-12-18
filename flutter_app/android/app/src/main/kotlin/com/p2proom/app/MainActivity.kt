@@ -10,42 +10,71 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.p2proom.app/native"
+    private var methodChannel: MethodChannel? = null
+    private var initialLink: String? = null
+
+    private fun extractLink(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action == Intent.ACTION_VIEW) {
+            return intent.dataString
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            return intent.getStringExtra(Intent.EXTRA_TEXT)
+        }
+        return null
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "startForegroundService" -> {
-                        val title = call.argument<String>("title") ?: "P2P Room Active"
-                        val body = call.argument<String>("body") ?: "Encrypted P2P session running"
-                        val intent = Intent(this, P2pForegroundService::class.java).apply {
-                            putExtra("title", title)
-                            putExtra("body", body)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent)
-                        } else {
-                            startService(intent)
-                        }
-                        result.success(true)
-                    }
-                    "stopForegroundService" -> {
-                        stopService(Intent(this, P2pForegroundService::class.java))
-                        result.success(true)
-                    }
-                    "enterPip" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(16, 9))
-                                .build()
-                            result.success(enterPictureInPictureMode(params))
-                        } else {
-                            result.success(false)
-                        }
-                    }
-                    else -> result.notImplemented()
+        initialLink = extractLink(intent)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitialLink" -> {
+                    val link = initialLink
+                    initialLink = null
+                    result.success(link)
                 }
+                "startForegroundService" -> {
+                    val title = call.argument<String>("title") ?: "P2P Room Active"
+                    val body = call.argument<String>("body") ?: "Encrypted P2P session running"
+                    val intent = Intent(this, P2pForegroundService::class.java).apply {
+                        putExtra("title", title)
+                        putExtra("body", body)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
+                    result.success(true)
+                }
+                "stopForegroundService" -> {
+                    stopService(Intent(this, P2pForegroundService::class.java))
+                    result.success(true)
+                }
+                "enterPip" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val params = PictureInPictureParams.Builder()
+                            .setAspectRatio(Rational(16, 9))
+                            .build()
+                        result.success(enterPictureInPictureMode(params))
+                    } else {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val link = extractLink(intent)
+        if (!link.isNullOrBlank()) {
+            methodChannel?.invokeMethod("onDeepLink", link)
+        }
     }
 }

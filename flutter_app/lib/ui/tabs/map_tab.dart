@@ -90,8 +90,11 @@ class _MapTabState extends State<MapTab> {
                 ),
                 const SizedBox(width: 8),
                 DropdownButton<int>(
-                  value: c.locationIntervalSec,
-                  items: const [10, 15, 30, 60, 120, 300]
+                  value: const [10, 15, 30, 60, 90, 120, 300, 600]
+                          .contains(c.locationIntervalSec)
+                      ? c.locationIntervalSec
+                      : 15,
+                  items: const [10, 15, 30, 60, 90, 120, 300, 600]
                       .map((s) => DropdownMenuItem(
                             value: s,
                             child: Text(s < 60 ? '${s}s' : '${s ~/ 60}m'),
@@ -139,6 +142,11 @@ class _MapTabState extends State<MapTab> {
                 urlTemplate: c.mapTileStyle.urlTemplate,
                 userAgentPackageName: 'com.p2proom.app',
               ),
+              if (c.mapTileStyle.overlayUrlTemplate != null)
+                TileLayer(
+                  urlTemplate: c.mapTileStyle.overlayUrlTemplate!,
+                  userAgentPackageName: 'com.p2proom.app',
+                ),
               MarkerLayer(
                 markers: pins
                     .map((pin) => Marker(

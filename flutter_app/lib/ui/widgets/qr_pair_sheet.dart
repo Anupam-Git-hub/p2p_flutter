@@ -25,6 +25,16 @@ class _QrPairSheetState extends State<QrPairSheet> {
   String _status = '';
 
   @override
+  void initState() {
+    super.initState();
+    final incoming = widget.controller.pendingManualSignalFromLink;
+    if (incoming != null && incoming.isNotEmpty) {
+      _pasteCtrl.text = incoming;
+      widget.controller.pendingManualSignalFromLink = null;
+    }
+  }
+
+  @override
   void dispose() {
     _pasteCtrl.dispose();
     super.dispose();

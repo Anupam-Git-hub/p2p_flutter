@@ -11,10 +11,91 @@ class GameTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = controller.ttt;
     final fading = g.fadingIndex;
+    final incomingInv = controller.incomingTttInvite;
+    final outgoingInv = controller.outgoingTttInvite;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (incomingInv != null)
+          Card(
+            color: const Color(0xFF3B82F6).withValues(alpha: 0.1),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(Icons.sports_esports, color: Color(0xFF3B82F6)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '${incomingInv.peerName} invited you to ${incomingInv.variant == TttVariant.infinity ? 'Infinity' : 'Classic'} Tic-Tac-Toe.',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: controller.declineIncomingTttInvite,
+                    child: const Text('Decline'),
+                  ),
+                  FilledButton(
+                    onPressed: controller.acceptIncomingTttInvite,
+                    child: const Text('Accept'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        if (outgoingInv != null)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Waiting for ${outgoingInv.peerName} to accept…',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: controller.cancelOutgoingTttInvite,
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        if (g.mode == TttMode.peer && g.opponentName != null)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'vs ${g.opponentName} · Round ${g.round} · You: ${g.myMark}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => controller.leavePeerTtt(),
+                    child: const Text('Leave'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
         // Controls
         Card(
           child: Padding(
@@ -41,17 +122,29 @@ class GameTab extends StatelessWidget {
                     ChoiceChip(
                       label: const Text('Classic'),
                       selected: g.variant == TttVariant.classic,
-                      onSelected: (_) =>
-                          controller.configureTtt(variant: TttVariant.classic),
+                      onSelected: g.mode == TttMode.peer
+                          ? null
+                          : (_) =>
+                              controller.configureTtt(variant: TttVariant.classic),
                     ),
                     ChoiceChip(
                       label: const Text('Infinity (Max 3)'),
                       selected: g.variant == TttVariant.infinity,
-                      onSelected: (_) =>
-                          controller.configureTtt(variant: TttVariant.infinity),
+                      onSelected: g.mode == TttMode.peer
+                          ? null
+                          : (_) => controller.configureTtt(
+                              variant: TttVariant.infinity),
                     ),
                   ],
                 ),
+                if (g.variant == TttVariant.infinity)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Infinity rule: Each player holds at most 3 marks; the dimmed mark vanishes next.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
                 if (g.mode == TttMode.bot) ...[
                   const SizedBox(height: 10),
                   SegmentedButton<TttDifficulty>(
@@ -72,6 +165,7 @@ class GameTab extends StatelessWidget {
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 6,
                     children: controller.peers.values
                         .map((p) => ActionChip(
                               avatar: const Icon(Icons.sports_esports, size: 16),
@@ -101,7 +195,11 @@ class GameTab extends StatelessWidget {
         Center(
           child: Text(
             g.winner == null
-                ? 'Turn: ${g.turn}${g.mode == TttMode.peer ? ' (You: ${g.myMark})' : ''}'
+                ? (g.mode == TttMode.peer
+                    ? (g.turn == g.myMark
+                        ? 'Your turn (${g.myMark})'
+                        : '${g.opponentName ?? 'Opponent'}\'s turn (${g.turn})')
+                    : 'Turn: ${g.turn}')
                 : (g.winner == 'draw' ? 'Round Draw!' : 'Winner: ${g.winner}!'),
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
           ),
@@ -170,11 +268,26 @@ class GameTab extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         Center(
-          child: FilledButton.icon(
-            onPressed: controller.resetTttRound,
-            icon: const Icon(Icons.refresh),
-            label: Text(g.winner == null ? 'Restart Board' : 'Play Rematch'),
-          ),
+          child: g.mode == TttMode.peer
+              ? (g.winner != null
+                  ? FilledButton.icon(
+                      onPressed: g.rematchMe ? null : controller.resetTttRound,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        g.rematchMe
+                            ? 'Waiting for opponent…'
+                            : (g.rematchPeer
+                                ? 'Accept Rematch'
+                                : 'Play Rematch'),
+                      ),
+                    )
+                  : const SizedBox.shrink())
+              : FilledButton.icon(
+                  onPressed: controller.resetTttRound,
+                  icon: const Icon(Icons.refresh),
+                  label:
+                      Text(g.winner == null ? 'Restart Board' : 'Play Rematch'),
+                ),
         ),
       ],
     );

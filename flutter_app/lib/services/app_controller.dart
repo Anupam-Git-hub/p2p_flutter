@@ -35,14 +35,17 @@ class AppController extends ChangeNotifier {
   SignalingMode signalingMode = SignalingMode.cf;
   bool darkMode = true;
   VideoQualityPreset videoQuality = VideoQualityPreset.auto;
-  int locationIntervalSec = 30;
+  int locationIntervalSec = 15;
   bool locationConsentGiven = false;
   bool tttMuted = false;
+  String webSiteBaseUrl = '';
+  bool invitePrefilledFromLink = false;
+  String? pendingManualSignalFromLink;
 
   // Active Room state
   bool inRoom = false;
   bool connecting = false;
-  int activeTabIndex = 0; // 0: Files & Nearby, 1: Chat, 2: Calls, 3: Map, 4: Game
+  int activeTabIndex = 1; // 0: Nearby & Files, 1: Chat, 2: Calls, 3: Map, 4: Game
   String activeChatThread = 'room';
 
   final Map<String, PeerInfo> peers = {};
@@ -50,6 +53,10 @@ class AppController extends ChangeNotifier {
   final Map<String, FileTransferItem> transfers = {};
   final List<PendingFileOffer> incomingFileOffers = [];
   final List<String> receivedFilePaths = [];
+
+  // Typing indicators per thread: thread -> { peerId: (name, timer) }
+  final Map<String, Map<String, ({String name, Timer timer})>> _typingMap = {};
+  DateTime? _lastTypingSentAt;
 
   // Call state
   bool inCall = false;
@@ -70,12 +77,30 @@ class AppController extends ChangeNotifier {
 
   // Tic-Tac-Toe state
   TttGameState ttt = const TttGameState();
+  TttInvite? incomingTttInvite;
+  TttInvite? outgoingTttInvite;
   final List<String> toasts = [];
 
   AppController() {
     myPeerId = 'and_${_uuid.v4().substring(0, 8)}';
     _wireServices();
+    _initDeepLinks();
     loadPreferences();
+  }
+
+  Future<void> _initDeepLinks() async {
+    _nativeChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onDeepLink' && call.arguments is String) {
+        applyInviteLink(call.arguments as String);
+      }
+      return null;
+    });
+    try {
+      final initial = await _nativeChannel.invokeMethod<String>('getInitialLink');
+      if (initial != null && initial.trim().isNotEmpty) {
+        applyInviteLink(initial, showFeedback: false);
+      }
+    } catch (_) {}
   }
 
   Future<void> loadPreferences() async {
@@ -83,9 +108,10 @@ class AppController extends ChangeNotifier {
     savedDisplayName = prefs.getString('displayName') ?? '';
     darkMode = prefs.getBool('darkMode') ?? true;
     signalingMode = SignalingModeX.fromId(prefs.getString('signalingMode'));
-    locationIntervalSec = prefs.getInt('locInterval') ?? 30;
+    locationIntervalSec = prefs.getInt('locInterval') ?? 15;
     locationConsentGiven = prefs.getBool('locConsent') ?? false;
     tttMuted = prefs.getBool('tttMuted') ?? false;
+    webSiteBaseUrl = prefs.getString('webSiteBaseUrl') ?? '';
     await _refreshSavedFilesList();
     notifyListeners();
   }
@@ -101,6 +127,130 @@ class AppController extends ChangeNotifier {
     await prefs.setInt('locInterval', locationIntervalSec);
     await prefs.setBool('locConsent', locationConsentGiven);
     await prefs.setBool('tttMuted', tttMuted);
+    await prefs.setString('webSiteBaseUrl', webSiteBaseUrl.trim());
+  }
+
+  Future<void> setWebSiteBaseUrl(String url) async {
+    webSiteBaseUrl = url.trim().replaceAll(RegExp(r'#.*$'), '').replaceAll(RegExp(r'/+$'), '');
+    await _savePrefs();
+    notifyListeners();
+  }
+
+  String buildInviteFragment() {
+    final m = signalingMode.id;
+    final r = Uri.encodeComponent(CryptoService.sanitizeRoomName(roomName));
+    final k = passphrase.trim();
+    if (k.isNotEmpty && signalingMode.requiresCrypto) {
+      return 'm=$m&room=$r&k=${Uri.encodeComponent(k)}';
+    }
+    return 'm=$m&room=$r';
+  }
+
+  String buildAppDeepLink() => 'p2proom://join#${buildInviteFragment()}';
+
+  String buildWebsiteOrHashInvite() {
+    final frag = '#${buildInviteFragment()}';
+    if (webSiteBaseUrl.isNotEmpty) {
+      return '$webSiteBaseUrl/$frag';
+    }
+    return frag;
+  }
+
+  bool applyInviteLink(String rawInput, {bool showFeedback = true}) {
+    final raw = rawInput.trim();
+    if (raw.isEmpty) return false;
+
+    // Extract first URL if text was shared from Chrome ("Check this out https://...")
+    final urlMatch = RegExp(r'(https?://\S+|p2proom://\S+)').firstMatch(raw);
+    final candidate = urlMatch != null ? urlMatch.group(0)! : raw;
+
+    try {
+      // Remember website origin if the user shared an https:// website link!
+      final uri = Uri.parse(candidate);
+      if ((uri.scheme == 'https' || uri.scheme == 'http') &&
+          uri.host.isNotEmpty) {
+        final cleanBase = uri.replace(fragment: null, query: null).toString();
+        webSiteBaseUrl = cleanBase.replaceAll(RegExp(r'/+$'), '');
+        unawaited(_savePrefs());
+      }
+
+      final fragStr = uri.fragment.isNotEmpty
+          ? uri.fragment
+          : (candidate.startsWith('#') ? candidate.substring(1) : '');
+      final fragParams = fragStr.contains('=')
+          ? Uri.splitQueryString(fragStr)
+          : <String, String>{};
+      final qParams = uri.queryParameters;
+
+      final offerOrAnswer = (fragParams['offer'] ??
+              fragParams['answer'] ??
+              qParams['offer'] ??
+              qParams['answer'] ??
+              '')
+          .trim();
+      if (offerOrAnswer.isNotEmpty) {
+        signalingMode = SignalingMode.manual;
+        pendingManualSignalFromLink = offerOrAnswer;
+        invitePrefilledFromLink = true;
+        if (showFeedback) {
+          showToast('Manual QR/link pairing code detected! Open QR Pair to apply.');
+        }
+        notifyListeners();
+        return true;
+      }
+
+      // Direct compressed offer/answer token
+      if (candidate.startsWith('z.') ||
+          candidate.startsWith('r.') ||
+          raw.contains('#offer=') ||
+          raw.contains('#answer=')) {
+        signalingMode = SignalingMode.manual;
+        pendingManualSignalFromLink = candidate;
+        invitePrefilledFromLink = true;
+        if (showFeedback) {
+          showToast('Manual signal code loaded from link.');
+        }
+        notifyListeners();
+        return true;
+      }
+
+      final m = fragParams['m'] ?? qParams['m'];
+      final r = fragParams['room'] ?? qParams['room'];
+      final k = fragParams['k'] ?? qParams['k'];
+
+      if (m == null && r == null && k == null) {
+        if (showFeedback) showToast('No room parameters found in link.');
+        return false;
+      }
+
+      if (m != null && m.isNotEmpty) {
+        signalingMode = SignalingModeX.fromId(m);
+      } else if ((k ?? '').isNotEmpty) {
+        signalingMode = SignalingMode.cf;
+      } else if (r != null && (fragParams['room'] == null)) {
+        signalingMode = SignalingMode.mqtt;
+      }
+
+      if (r != null && r.isNotEmpty) {
+        roomName = CryptoService.sanitizeRoomName(r);
+      }
+      if (k != null) {
+        passphrase = k;
+      }
+      invitePrefilledFromLink = true;
+      if (showFeedback) {
+        showToast(
+          inRoom
+              ? 'Room invite loaded — leave current room to switch.'
+              : 'Prefilled from invite link.',
+        );
+      }
+      notifyListeners();
+      return true;
+    } catch (_) {
+      if (showFeedback) showToast('Could not parse room link.');
+      return false;
+    }
   }
 
   void toggleTheme() {
@@ -143,6 +293,14 @@ class AppController extends ChangeNotifier {
       if (pInfo != null) {
         pInfo.dataChannelOpen = open;
         if (open) pInfo.connectionState = 'connected';
+        notifyListeners();
+      }
+    };
+
+    webrtc.onPeerLatency = (peerId, rttMs) {
+      final pInfo = peers[peerId];
+      if (pInfo != null) {
+        pInfo.latencyMs = rttMs;
         notifyListeners();
       }
     };
@@ -220,6 +378,7 @@ class AppController extends ChangeNotifier {
     };
 
     signaling.onStatusChanged = () => notifyListeners();
+    signaling.onToast = (text) => showToast(text);
 
     signaling.onSelfIdAssigned = (newId) {
       final oldId = myPeerId;
@@ -479,8 +638,37 @@ class AppController extends ChangeNotifier {
   }
 
   // =========================================================================
-  // Messaging & Voice Notes (Over WebRTC DataChannel OR Offline Nearby)
+  // Messaging, Typing & Voice Notes (Over WebRTC DataChannel OR Offline Nearby)
   // =========================================================================
+
+  List<String> typingNamesForThread(String thread) {
+    final map = _typingMap[thread];
+    if (map == null || map.isEmpty) return const [];
+    return map.values.map((v) => v.name).toList();
+  }
+
+  void notifyTyping(bool isTyping, {String? thread}) {
+    final targetThread = thread ?? activeChatThread;
+    final scope = targetThread == 'room' ? 'room' : 'dm';
+    if (isTyping) {
+      final now = DateTime.now();
+      if (_lastTypingSentAt != null &&
+          now.difference(_lastTypingSentAt!).inMilliseconds < 1200) {
+        return;
+      }
+      _lastTypingSentAt = now;
+    } else {
+      _lastTypingSentAt = null;
+    }
+    _dispatchAppPayload(targetThread, {
+      'type': 'typing',
+      'scope': scope,
+      'targetId': scope == 'dm' ? targetThread : null,
+      'senderId': myPeerId,
+      'senderName': displayName,
+      'isTyping': isTyping,
+    });
+  }
 
   void sendChatMessage(String text, {String? thread}) {
     final clean = text.trim();
@@ -489,11 +677,16 @@ class AppController extends ChangeNotifier {
     final scope = targetThread == 'room' ? 'room' : 'dm';
     final msgId = _uuid.v4();
 
+    notifyTyping(false, thread: targetThread);
+
     final wire = {
-      'type': 'chat',
+      'type': 'msg',
       'id': msgId,
       'text': clean,
       'scope': scope,
+      'targetId': scope == 'dm' ? targetThread : null,
+      'senderId': myPeerId,
+      'senderName': displayName,
       'ts': DateTime.now().millisecondsSinceEpoch,
     };
 
@@ -699,6 +892,7 @@ class AppController extends ChangeNotifier {
       'type': 'file-accept',
       'transferId': offer.transferId,
       'streamId': streamId,
+      'window': WebRtcService.maxUnackedWindow,
     });
     notifyListeners();
   }
@@ -878,7 +1072,7 @@ class AppController extends ChangeNotifier {
   }
 
   // =========================================================================
-  // Tic-Tac-Toe (Classic + Infinity + Bot AI + Peer Synced)
+  // Tic-Tac-Toe (HTML-Compatible: Invite / Accept / Move / Rematch / Leave + Bot)
   // =========================================================================
 
   void configureTtt({
@@ -886,6 +1080,9 @@ class AppController extends ChangeNotifier {
     TttVariant? variant,
     TttDifficulty? difficulty,
   }) {
+    if (ttt.mode == TttMode.peer && mode != null && mode != TttMode.peer) {
+      leavePeerTtt(silent: true);
+    }
     ttt = ttt.copyWith(
       mode: mode,
       variant: variant,
@@ -896,29 +1093,104 @@ class AppController extends ChangeNotifier {
       turn: 'X',
       clearWinner: true,
       winningLine: const [],
+      seq: 0,
+      rematchMe: false,
+      rematchPeer: false,
     );
     notifyListeners();
   }
 
   void challengePeerTtt(String peerId) {
     final pName = peers[peerId]?.name ?? 'Peer';
+    if (outgoingTttInvite != null && outgoingTttInvite!.peerId != peerId) {
+      _dispatchAppPayload(outgoingTttInvite!.peerId, {
+        'type': 'ttt-leave',
+        'gameId': outgoingTttInvite!.gameId,
+        'senderId': myPeerId,
+      });
+    }
+    final gameId = 'g_${_uuid.v4().substring(0, 10)}';
+    outgoingTttInvite = TttInvite(
+      gameId: gameId,
+      peerId: peerId,
+      peerName: pName,
+      variant: ttt.variant,
+    );
     _dispatchAppPayload(peerId, {
       'type': 'ttt-invite',
+      'gameId': gameId,
       'variant': ttt.variant.name,
+      'senderId': myPeerId,
+      'senderName': displayName,
     });
-    ttt = ttt.copyWith(
+    showToast('Sent Tic-Tac-Toe challenge to $pName…');
+    notifyListeners();
+  }
+
+  void cancelOutgoingTttInvite() {
+    final out = outgoingTttInvite;
+    if (out == null) return;
+    outgoingTttInvite = null;
+    _dispatchAppPayload(out.peerId, {
+      'type': 'ttt-leave',
+      'gameId': out.gameId,
+      'senderId': myPeerId,
+    });
+    notifyListeners();
+  }
+
+  void acceptIncomingTttInvite() {
+    final inv = incomingTttInvite;
+    if (inv == null) return;
+    incomingTttInvite = null;
+    outgoingTttInvite = null;
+    if (ttt.mode == TttMode.peer &&
+        ttt.opponentId != null &&
+        ttt.opponentId != inv.peerId) {
+      leavePeerTtt(silent: true);
+    }
+    _dispatchAppPayload(inv.peerId, {
+      'type': 'ttt-accept',
+      'gameId': inv.gameId,
+      'senderId': myPeerId,
+    });
+    ttt = TttGameState(
+      gameId: inv.gameId,
       mode: TttMode.peer,
-      opponentId: peerId,
-      opponentName: pName,
-      myMark: 'X',
-      board: List<String?>.filled(9, null),
-      xMoves: const [],
-      oMoves: const [],
-      turn: 'X',
-      clearWinner: true,
-      winningLine: const [],
+      variant: inv.variant,
+      opponentId: inv.peerId,
+      opponentName: inv.peerName,
+      myMark: 'O',
     );
-    showToast('Challenged $pName to Tic-Tac-Toe!');
+    activeTabIndex = 4;
+    showToast('Match started vs ${inv.peerName}!');
+    notifyListeners();
+  }
+
+  void declineIncomingTttInvite() {
+    final inv = incomingTttInvite;
+    if (inv == null) return;
+    incomingTttInvite = null;
+    _dispatchAppPayload(inv.peerId, {
+      'type': 'ttt-decline',
+      'gameId': inv.gameId,
+      'senderId': myPeerId,
+    });
+    notifyListeners();
+  }
+
+  void leavePeerTtt({bool silent = false}) {
+    if (ttt.mode == TttMode.peer && ttt.opponentId != null) {
+      _dispatchAppPayload(ttt.opponentId!, {
+        'type': 'ttt-leave',
+        'gameId': ttt.gameId,
+        'senderId': myPeerId,
+      });
+    }
+    ttt = const TttGameState(mode: TttMode.bot);
+    if (!silent) {
+      showToast('Left Tic-Tac-Toe match.');
+    }
     notifyListeners();
   }
 
@@ -927,19 +1199,27 @@ class AppController extends ChangeNotifier {
     if (ttt.mode == TttMode.peer && ttt.turn != ttt.myMark) return;
     if (ttt.mode == TttMode.bot && ttt.turn != 'X') return;
 
-    _applyTttMove(index, ttt.turn);
+    final moveMark = ttt.turn;
+    final sentSeq = ttt.seq;
+    _applyTttMove(index, moveMark);
 
     if (ttt.mode == TttMode.peer && ttt.opponentId != null) {
       _dispatchAppPayload(ttt.opponentId!, {
         'type': 'ttt-move',
+        'gameId': ttt.gameId,
+        'round': ttt.round,
+        'seq': sentSeq,
+        'cell': index,
         'idx': index,
+        'mark': moveMark,
+        'senderId': myPeerId,
       });
     } else if (ttt.mode == TttMode.bot && ttt.winner == null && ttt.turn == 'O') {
       Timer(const Duration(milliseconds: 280), _performBotMove);
     }
   }
 
-  void resetTttRound() {
+  void _startNextTttPeerRound() {
     final nextFirst = ttt.round % 2 == 0 ? 'X' : 'O';
     ttt = ttt.copyWith(
       board: List<String?>.filled(9, null),
@@ -949,10 +1229,52 @@ class AppController extends ChangeNotifier {
       clearWinner: true,
       winningLine: const [],
       round: ttt.round + 1,
+      seq: 0,
+      rematchMe: false,
+      rematchPeer: false,
     );
+    notifyListeners();
+  }
+
+  void resetTttRound() {
     if (ttt.mode == TttMode.peer && ttt.opponentId != null) {
-      _dispatchAppPayload(ttt.opponentId!, {'type': 'ttt-rematch'});
-    } else if (ttt.mode == TttMode.bot && ttt.turn == 'O') {
+      if (ttt.winner == null) {
+        leavePeerTtt();
+        return;
+      }
+      if (ttt.rematchPeer) {
+        _dispatchAppPayload(ttt.opponentId!, {
+          'type': 'ttt-rematch',
+          'gameId': ttt.gameId,
+          'round': ttt.round,
+          'senderId': myPeerId,
+        });
+        _startNextTttPeerRound();
+      } else if (!ttt.rematchMe) {
+        ttt = ttt.copyWith(rematchMe: true);
+        _dispatchAppPayload(ttt.opponentId!, {
+          'type': 'ttt-rematch',
+          'gameId': ttt.gameId,
+          'round': ttt.round,
+          'senderId': myPeerId,
+        });
+        notifyListeners();
+      }
+      return;
+    }
+
+    final nextFirst = ttt.round % 2 == 0 ? 'X' : 'O';
+    ttt = ttt.copyWith(
+      board: List<String?>.filled(9, null),
+      xMoves: const [],
+      oMoves: const [],
+      turn: nextFirst,
+      clearWinner: true,
+      winningLine: const [],
+      round: ttt.round + 1,
+      seq: 0,
+    );
+    if (ttt.mode == TttMode.bot && ttt.turn == 'O') {
       Timer(const Duration(milliseconds: 300), _performBotMove);
     }
     notifyListeners();
@@ -986,6 +1308,7 @@ class AppController extends ChangeNotifier {
       xMoves: nextX,
       oMoves: nextO,
       turn: mark == 'X' ? 'O' : 'X',
+      seq: ttt.seq + 1,
       winner: winner,
       winningLine: winCheck.line,
       xScore: winner == 'X' ? ttt.xScore + 1 : ttt.xScore,
@@ -1090,16 +1413,37 @@ class AppController extends ChangeNotifier {
     final pName = peers[peerId]?.name ?? 'Peer';
 
     switch (type) {
+      case 'msg':
       case 'chat':
         final scope = msg['scope'] == 'dm' ? peerId : 'room';
+        final text = (msg['text'] as String?) ?? '';
+        if (text.isEmpty) break;
         messages.add(ChatMessage(
           id: (msg['id'] as String?) ?? _uuid.v4(),
           thread: scope,
           senderId: peerId,
-          senderName: pName,
+          senderName: (msg['senderName'] as String?) ?? pName,
           isSelf: false,
-          text: (msg['text'] as String?) ?? '',
+          text: text,
         ));
+        notifyListeners();
+        break;
+
+      case 'typing':
+        final scope = msg['scope'] == 'dm' ? peerId : 'room';
+        final map = _typingMap.putIfAbsent(scope, () => {});
+        map[peerId]?.timer.cancel();
+        if (msg['isTyping'] == true) {
+          map[peerId] = (
+            name: (msg['senderName'] as String?) ?? pName,
+            timer: Timer(const Duration(seconds: 4), () {
+              _typingMap[scope]?.remove(peerId);
+              notifyListeners();
+            }),
+          );
+        } else {
+          map.remove(peerId);
+        }
         notifyListeners();
         break;
 
@@ -1123,6 +1467,7 @@ class AppController extends ChangeNotifier {
           'type': 'file-bin-ready',
           'transferId': tid,
           'streamId': streamId,
+          'window': WebRtcService.maxUnackedWindow,
         });
         break;
 
@@ -1140,6 +1485,13 @@ class AppController extends ChangeNotifier {
               : TransferChannelKind.webrtcInternet,
         ));
         showToast('$pName wants to send a large file');
+        notifyListeners();
+        break;
+
+      case 'file-offer-cancel':
+        final tid = msg['transferId'] as String? ?? '';
+        incomingFileOffers.removeWhere(
+            (o) => o.peerId == peerId && o.transferId == tid);
         notifyListeners();
         break;
 
@@ -1228,35 +1580,125 @@ class AppController extends ChangeNotifier {
         break;
 
       case 'ttt-invite':
-        ttt = ttt.copyWith(
-          mode: TttMode.peer,
-          variant: msg['variant'] == 'infinity'
-              ? TttVariant.infinity
-              : TttVariant.classic,
-          opponentId: peerId,
-          opponentName: pName,
-          myMark: 'O',
-          board: List<String?>.filled(9, null),
-          xMoves: const [],
-          oMoves: const [],
-          turn: 'X',
-          clearWinner: true,
-          winningLine: const [],
+        final gid = (msg['gameId'] as String?) ?? _uuid.v4().substring(0, 10);
+        final variant = msg['variant'] == 'infinity'
+            ? TttVariant.infinity
+            : TttVariant.classic;
+        if (ttt.mode == TttMode.peer && ttt.gameId == gid) break;
+        // Simultaneous invite tie-break matching HTML
+        if (outgoingTttInvite?.peerId == peerId) {
+          if (myPeerId.compareTo(peerId) > 0) {
+            outgoingTttInvite = null;
+            incomingTttInvite = null;
+            _dispatchAppPayload(peerId, {
+              'type': 'ttt-accept',
+              'gameId': gid,
+              'senderId': myPeerId,
+            });
+            ttt = TttGameState(
+              gameId: gid,
+              mode: TttMode.peer,
+              variant: variant,
+              opponentId: peerId,
+              opponentName: pName,
+              myMark: 'O',
+            );
+            activeTabIndex = 4;
+            showToast('Match started vs $pName!');
+            notifyListeners();
+          }
+          break;
+        }
+        incomingTttInvite = TttInvite(
+          gameId: gid,
+          peerId: peerId,
+          peerName: (msg['senderName'] as String?) ?? pName,
+          variant: variant,
         );
-        activeTabIndex = 4;
         showToast('$pName challenged you to Tic-Tac-Toe!');
         notifyListeners();
         break;
 
+      case 'ttt-accept':
+        final gid = msg['gameId'] as String? ?? '';
+        final out = outgoingTttInvite;
+        if (out == null || out.peerId != peerId || (gid.isNotEmpty && gid != out.gameId)) {
+          break;
+        }
+        outgoingTttInvite = null;
+        incomingTttInvite = null;
+        ttt = TttGameState(
+          gameId: out.gameId,
+          mode: TttMode.peer,
+          variant: out.variant,
+          opponentId: peerId,
+          opponentName: pName,
+          myMark: 'X',
+        );
+        activeTabIndex = 4;
+        showToast('$pName accepted your Tic-Tac-Toe invite!');
+        notifyListeners();
+        break;
+
+      case 'ttt-decline':
+        final gid = msg['gameId'] as String? ?? '';
+        if (outgoingTttInvite?.peerId == peerId &&
+            (gid.isEmpty || gid == outgoingTttInvite?.gameId)) {
+          outgoingTttInvite = null;
+          showToast('$pName declined your game invite.');
+          notifyListeners();
+        }
+        break;
+
       case 'ttt-move':
-        final idx = (msg['idx'] as num?)?.toInt();
-        if (idx != null && idx >= 0 && idx < 9) {
-          _applyTttMove(idx, ttt.turn);
+        final gid = msg['gameId'] as String?;
+        if (ttt.mode != TttMode.peer ||
+            ttt.opponentId != peerId ||
+            (gid != null && ttt.gameId.isNotEmpty && gid != ttt.gameId)) {
+          break;
+        }
+        final cell = (msg['cell'] as num?)?.toInt() ?? (msg['idx'] as num?)?.toInt();
+        final mark = (msg['mark'] as String?) ?? ttt.turn;
+        if (cell != null &&
+            cell >= 0 &&
+            cell < 9 &&
+            ttt.board[cell] == null &&
+            ttt.winner == null &&
+            mark == ttt.turn &&
+            mark != ttt.myMark) {
+          _applyTttMove(cell, mark);
         }
         break;
 
       case 'ttt-rematch':
-        resetTttRound();
+        if (ttt.mode != TttMode.peer || ttt.opponentId != peerId) break;
+        if (ttt.rematchMe) {
+          _startNextTttPeerRound();
+        } else {
+          ttt = ttt.copyWith(rematchPeer: true);
+          showToast('$pName wants a rematch.');
+          notifyListeners();
+        }
+        break;
+
+      case 'ttt-leave':
+        final gid = msg['gameId'] as String? ?? '';
+        if (incomingTttInvite?.peerId == peerId &&
+            (gid.isEmpty || gid == incomingTttInvite?.gameId)) {
+          incomingTttInvite = null;
+        }
+        if (outgoingTttInvite?.peerId == peerId &&
+            (gid.isEmpty || gid == outgoingTttInvite?.gameId)) {
+          outgoingTttInvite = null;
+          showToast('$pName declined your game invite.');
+        }
+        if (ttt.mode == TttMode.peer &&
+            ttt.opponentId == peerId &&
+            (gid.isEmpty || gid == ttt.gameId)) {
+          ttt = const TttGameState(mode: TttMode.bot);
+          showToast('$pName left the Tic-Tac-Toe match.');
+        }
+        notifyListeners();
         break;
     }
   }
