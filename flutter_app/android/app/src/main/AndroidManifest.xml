@@ -35,6 +35,7 @@
 
     <!-- Background Calls, Screen Sharing, Nearby Transfers & Live GPS -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
@@ -75,7 +76,7 @@
             android:name=".P2pForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera|mediaProjection|location|connectedDevice" />
+            android:foregroundServiceType="dataSync|microphone|camera|mediaProjection|location|connectedDevice" />
 
         <meta-data
             android:name="flutterEmbedding"

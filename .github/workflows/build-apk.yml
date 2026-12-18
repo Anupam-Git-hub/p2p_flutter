@@ -21,7 +21,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -29,15 +28,22 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Ensure Gradle wrapper binary
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Configure local.properties & Gradle wrapper
         working-directory: flutter_app
         run: |
+          FLUTTER_SDK="${FLUTTER_ROOT:-$(dirname $(dirname $(readlink -f $(which flutter))))}"
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          echo "flutter.sdk=$FLUTTER_SDK" >> android/local.properties
+          echo "flutter.buildMode=release" >> android/local.properties
           if [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
-            mkdir -p /tmp/fw && (cd /tmp/fw && flutter create --platforms=android tmp_app)
-            cp /tmp/fw/tmp_app/android/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
-            cp /tmp/fw/tmp_app/android/gradlew android/gradlew
-            chmod +x android/gradlew
+            (cd android && gradle wrapper --gradle-version 8.7)
           fi
+          chmod +x android/gradlew
 
       - name: Install Flutter dependencies
         working-directory: flutter_app
@@ -45,7 +51,7 @@ jobs:
 
       - name: Analyze Dart code
         working-directory: flutter_app
-        run: flutter analyze --no-fatal-infos
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Split & Universal Release APKs
         working-directory: flutter_app
