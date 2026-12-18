@@ -33,9 +33,24 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Configure local.properties & Gradle wrapper
+      - name: Configure local.properties, Gradle wrapper & Maven Central mirror
         working-directory: flutter_app
         run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          gradle.beforeProject { project ->
+              project.buildscript.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && repo.url.toString().contains("repo.maven.apache.org/maven2")) {
+                      repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+              }
+              project.repositories.all { repo ->
+                  if (repo instanceof MavenArtifactRepository && repo.url.toString().contains("repo.maven.apache.org/maven2")) {
+                      repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+                  }
+              }
+          }
+          EOF
           FLUTTER_SDK="${FLUTTER_ROOT:-$(dirname $(dirname $(readlink -f $(which flutter))))}"
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "flutter.sdk=$FLUTTER_SDK" >> android/local.properties
