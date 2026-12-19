@@ -54,6 +54,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
       'n': widget.controller.displayName,
       's': sdp['sdp'],
     });
+    if (!mounted) return;
     setState(() {
       _generatedCode = packed;
       _busy = false;
@@ -94,6 +95,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
         'n': widget.controller.displayName,
         's': answerSdp['sdp'],
       });
+      if (!mounted) return;
       setState(() {
         _generatedCode = packedAnswer;
         _busy = false;
@@ -110,10 +112,18 @@ class _QrPairSheetState extends State<QrPairSheet> {
         targetId,
         {'sdp': sdpText, 'type': 'answer'},
       );
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'Answer applied! P2P connection opening...';
       });
+    } else {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = 'Unrecognized QR signal format.';
+        });
+      }
     }
   }
 
@@ -178,6 +188,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
                   borderRadius: BorderRadius.circular(14),
                   child: MobileScanner(
                     onDetect: (capture) {
+                      if (_busy || !_scanning) return;
                       final code = capture.barcodes.firstOrNull?.rawValue;
                       if (code != null && code.isNotEmpty) {
                         _processPastedOrScanned(code);

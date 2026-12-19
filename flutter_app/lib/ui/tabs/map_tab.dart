@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
+import '../theme/app_theme.dart';
 
 class MapTab extends StatefulWidget {
   final AppController controller;
@@ -73,60 +74,74 @@ class _MapTabState extends State<MapTab> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                FilledButton.icon(
-                  onPressed: _confirmAndStartGps,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: c.sharingLocation ? Colors.red : null,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          child: GlassSurface(
+            borderRadius: BorderRadius.circular(16),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  FilledButton.icon(
+                    onPressed: _confirmAndStartGps,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: c.sharingLocation ? AppTheme.danger : null,
+                      foregroundColor: c.sharingLocation ? Colors.white : null,
+                    ),
+                    icon: Icon(
+                      c.sharingLocation
+                          ? Icons.location_off
+                          : Icons.my_location,
+                      size: 17,
+                    ),
+                    label: Text(
+                      c.sharingLocation ? 'Stop GPS' : 'Share GPS',
+                    ),
                   ),
-                  icon: Icon(
-                      c.sharingLocation ? Icons.location_off : Icons.my_location),
-                  label: Text(
-                      c.sharingLocation ? 'Stop Sharing' : 'Share Live GPS'),
-                ),
-                const SizedBox(width: 8),
-                DropdownButton<int>(
-                  value: const [10, 15, 30, 60, 90, 120, 300, 600]
-                          .contains(c.locationIntervalSec)
-                      ? c.locationIntervalSec
-                      : 15,
-                  items: const [10, 15, 30, 60, 90, 120, 300, 600]
-                      .map((s) => DropdownMenuItem(
-                            value: s,
-                            child: Text(s < 60 ? '${s}s' : '${s ~/ 60}m'),
-                          ))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) {
-                      c.locationIntervalSec = v;
-                      setState(() {});
-                    }
-                  },
-                ),
-                const SizedBox(width: 8),
-                DropdownButton<MapTileStyle>(
-                  value: c.mapTileStyle,
-                  items: MapTileStyle.values
-                      .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
-                      .toList(),
-                  onChanged: (s) {
-                    if (s != null) {
-                      c.mapTileStyle = s;
-                      setState(() {});
-                    }
-                  },
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  onPressed: pins.isEmpty ? null : _fitPins,
-                  icon: const Icon(Icons.fit_screen),
-                  label: const Text('Fit Pins'),
-                ),
-              ],
+                  const SizedBox(width: 10),
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      isDense: true,
+                      value: const [10, 15, 30, 60, 90, 120, 300, 600]
+                              .contains(c.locationIntervalSec)
+                          ? c.locationIntervalSec
+                          : 15,
+                      items: const [10, 15, 30, 60, 90, 120, 300, 600]
+                          .map((s) => DropdownMenuItem(
+                                value: s,
+                                child: Text(s < 60 ? '${s}s' : '${s ~/ 60}m'),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) c.setLocationInterval(v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<MapTileStyle>(
+                      isDense: true,
+                      value: c.mapTileStyle,
+                      items: MapTileStyle.values
+                          .map((s) =>
+                              DropdownMenuItem(value: s, child: Text(s.label)))
+                          .toList(),
+                      onChanged: (s) {
+                        if (s != null) {
+                          c.mapTileStyle = s;
+                          setState(() {});
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: pins.isEmpty ? null : _fitPins,
+                    icon: const Icon(Icons.fit_screen, size: 17),
+                    label: const Text('Fit'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

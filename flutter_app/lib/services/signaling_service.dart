@@ -59,8 +59,11 @@ class SignalingService {
   String? _lastCfError;
 
   final List<({String name, MqttServerClient client})> _mqttClients = [];
+  final Set<String> _connectedMqttBrokers = {};
+  final Set<String> _failedMqttBrokers = {};
   Timer? _mqttPresenceTimer;
   final Set<String> _seenMids = {};
+  bool _disconnecting = false;
 
   String status = 'idle'; // idle, connecting, connected, error
   String? statusDetail;
@@ -126,10 +129,12 @@ class SignalingService {
   }
 
   Future<void> disconnect() async {
+    _disconnecting = true;
     _cfPingTimer?.cancel();
     _cfReconnectTimer?.cancel();
     _mqttPresenceTimer?.cancel();
     await _cfSub?.cancel();
+    _cfSub = null;
     try {
       await _cfSocket?.sink.close();
     } catch (_) {}
@@ -138,16 +143,33 @@ class SignalingService {
     _cfHadConnection = false;
     _lastCfError = null;
 
+    if ((_mode == SignalingMode.mqttEnc || _mode == SignalingMode.mqtt) &&
+        _myPeerId.isNotEmpty &&
+        _mqttPrefix.isNotEmpty &&
+        _connectedMqttBrokers.isNotEmpty) {
+      try {
+        _publishMqtt('$_mqttPrefix/presence', {
+          'type': 'leave',
+          'id': _myPeerId,
+          'bye': true,
+        });
+      } catch (_) {}
+    }
+
     for (final entry in _mqttClients) {
       try {
+        entry.client.autoReconnect = false;
         entry.client.disconnect();
       } catch (_) {}
     }
     _mqttClients.clear();
+    _connectedMqttBrokers.clear();
+    _failedMqttBrokers.clear();
     await nearby.stop();
 
     status = 'idle';
     statusDetail = null;
+    _disconnecting = false;
     onStatusChanged?.call();
   }
 
@@ -272,6 +294,7 @@ class SignalingService {
   }
 
   void _handleCfMessage(dynamic raw) {
+    if (_disconnecting || _mode != SignalingMode.cf || _cfSocket == null) return;
     if (raw is! String || _crypto == null) return;
     if (raw == 'pong') return;
 
@@ -359,6 +382,8 @@ class SignalingService {
   Future<void> _connectMqttBrokers() async {
     status = 'connecting';
     statusDetail = 'Connecting to 3 MQTT brokers...';
+    _connectedMqttBrokers.clear();
+    _failedMqttBrokers.clear();
     onStatusChanged?.call();
 
     for (final cfg in _brokers) {
@@ -389,14 +414,37 @@ class SignalingService {
           .startClean();
 
       client.onConnected = () {
+        if (_disconnecting) return;
+        _failedMqttBrokers.remove(cfg.name);
+        _connectedMqttBrokers.add(cfg.name);
+        // Subscribe strictly to room presence and our own peer signaling topic
+        // so we never intercept signaling meant for other peers in the room.
         client.subscribe('$_mqttPrefix/presence', MqttQos.atMostOnce);
         client.subscribe('$_mqttPrefix/signal/$_myPeerId', MqttQos.atMostOnce);
-        // Also subscribe to wildcard for legacy/public broker layout safety
-        client.subscribe('$_mqttPrefix/#', MqttQos.atMostOnce);
         status = 'connected';
-        statusDetail = 'MQTT connected (${cfg.name})';
+        statusDetail =
+            'MQTT connected (${_connectedMqttBrokers.join(', ')})';
         onStatusChanged?.call();
         _publishMqttPresence();
+      };
+
+      client.onDisconnected = () {
+        if (_disconnecting) return;
+        _connectedMqttBrokers.remove(cfg.name);
+        if (_connectedMqttBrokers.isEmpty &&
+            (_mode == SignalingMode.mqttEnc || _mode == SignalingMode.mqtt)) {
+          status = _failedMqttBrokers.length >= _brokers.length
+              ? 'error'
+              : 'connecting';
+          statusDetail = _failedMqttBrokers.length >= _brokers.length
+              ? 'All MQTT brokers unreachable. Check internet or try Cloudflare/QR.'
+              : 'Reconnecting to MQTT brokers...';
+          onStatusChanged?.call();
+        } else if (_connectedMqttBrokers.isNotEmpty) {
+          statusDetail =
+              'MQTT connected (${_connectedMqttBrokers.join(', ')})';
+          onStatusChanged?.call();
+        }
       };
 
       _mqttClients.add((name: cfg.name, client: client));
@@ -405,13 +453,28 @@ class SignalingService {
         try {
           await client.connect();
           client.updates?.listen((messages) {
+            if (_disconnecting) return;
             for (final m in messages) {
               final pub = m.payload as MqttPublishMessage;
-              final str = MqttPublishPayload.bytesToStringAsString(pub.payload.message);
+              final str = MqttPublishPayload.bytesToStringAsString(
+                  pub.payload.message);
               _handleMqttPayload(m.topic, str, cfg.name);
             }
           });
-        } catch (_) {}
+        } catch (_) {
+          if (_disconnecting) return;
+          _failedMqttBrokers.add(cfg.name);
+          if (_connectedMqttBrokers.isEmpty &&
+              _failedMqttBrokers.length >= _brokers.length) {
+            status = 'error';
+            statusDetail =
+                'Could not reach EMQX, HiveMQ, or Mosquitto. Try Cloudflare or QR.';
+            onToast?.call(
+              'All 3 MQTT brokers failed to connect. Try Cloudflare Relay.',
+            );
+            onStatusChanged?.call();
+          }
+        }
       }());
     }
 
@@ -447,7 +510,15 @@ class SignalingService {
   }
 
   void _handleMqttPayload(String topic, String raw, String brokerName) {
+    if (_disconnecting ||
+        (_mode != SignalingMode.mqttEnc && _mode != SignalingMode.mqtt)) {
+      return;
+    }
     try {
+      final isPresenceTopic = topic == '$_mqttPrefix/presence';
+      final isMySignalTopic = topic == '$_mqttPrefix/signal/$_myPeerId';
+      if (!isPresenceTopic && !isMySignalTopic) return;
+
       final outer = jsonDecode(raw);
       if (outer is! Map<String, dynamic>) return;
       Map<String, dynamic>? inner;
@@ -459,7 +530,7 @@ class SignalingService {
       }
       if (inner == null) return;
 
-      if (topic.endsWith('/presence') || topic.contains('/presence')) {
+      if (isPresenceTopic) {
         final pid = inner['id'];
         if (pid is! String || pid == _myPeerId) return;
         if (inner['type'] == 'leave') {
@@ -474,6 +545,9 @@ class SignalingService {
         }
         return;
       }
+
+      final from = inner['from'];
+      if (from is String && from == _myPeerId) return;
 
       final mid = inner['mid'];
       if (mid is String && mid.isNotEmpty) {

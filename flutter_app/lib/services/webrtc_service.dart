@@ -90,6 +90,7 @@ class WebRtcService {
       {'urls': 'stun:stun2.l.google.com:19302'},
     ],
     'iceCandidatePoolSize': 4,
+    'iceTransportPolicy': 'all', // Dual-stack IPv4 + IPv6 direct candidates
     'sdpSemantics': 'unified-plan',
   };
 
@@ -118,6 +119,7 @@ class WebRtcService {
   void Function(String peerId, String state)? onPeerConnectionState;
   void Function(String peerId, bool open)? onDataChannelState;
   void Function(String peerId, int rttMs)? onPeerLatency;
+  void Function(String peerId, String? ipFamily, String? candidateType)? onPeerRouteInfo;
   void Function(String peerId, Map<String, dynamic> json)? onChatChannelJson;
   void Function(String peerId, MediaStream? stream)? onRemoteStreamChanged;
   void Function(
@@ -185,14 +187,20 @@ class WebRtcService {
     };
 
     pc.onConnectionState = (state) {
-      final label = state.name.replaceFirst('RTCPeerConnectionState', '').toLowerCase();
+      final label =
+          state.name.replaceFirst('RTCPeerConnectionState', '').toLowerCase();
       onPeerConnectionState?.call(peerId, label);
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        unawaited(inspectPeerRoute(peerId));
+      }
     };
 
     pc.onTrack = (event) {
       if (event.streams.isNotEmpty) {
         remoteStreams[peerId] = event.streams.first;
         onRemoteStreamChanged?.call(peerId, event.streams.first);
+      } else {
+        onRemoteStreamChanged?.call(peerId, remoteStreams[peerId]);
       }
     };
 
@@ -235,9 +243,53 @@ class WebRtcService {
       for (final s in _sessions.values) {
         if (s.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen) {
           sendChatJson(s.peerId, {'type': 'ping', 't': now});
+          unawaited(inspectPeerRoute(s.peerId));
         }
       }
     });
+  }
+
+  /// Reads WebRTC stats to detect whether the active direct path uses IPv6 or IPv4.
+  Future<void> inspectPeerRoute(String peerId) async {
+    final session = _sessions[peerId];
+    if (session == null) return;
+    try {
+      final reports = await session.pc.getStats();
+      String? remoteCandId;
+      String? localCandId;
+      for (final r in reports) {
+        if (r.type == 'candidate-pair') {
+          final v = r.values;
+          final state = v['state'];
+          final nominated = v['nominated'] == true;
+          if (state == 'succeeded' || nominated) {
+            remoteCandId = v['remoteCandidateId'] as String?;
+            localCandId = v['localCandidateId'] as String?;
+            if (nominated) break;
+          }
+        }
+      }
+      if (remoteCandId == null && localCandId == null) return;
+
+      String? addr;
+      String? candType;
+      for (final r in reports) {
+        if (r.id == localCandId && r.type == 'local-candidate') {
+          candType ??= r.values['candidateType'] as String?;
+          addr ??= (r.values['address'] ?? r.values['ip']) as String?;
+        }
+        if (r.id == remoteCandId && r.type == 'remote-candidate') {
+          addr ??= (r.values['address'] ?? r.values['ip']) as String?;
+          candType ??= r.values['candidateType'] as String?;
+        }
+      }
+      if (addr != null || candType != null) {
+        final family = addr == null
+            ? null
+            : (addr.contains(':') ? 'IPv6' : 'IPv4');
+        onPeerRouteInfo?.call(peerId, family, candType);
+      }
+    } catch (_) {}
   }
 
   void _sendDcCaps(String peerId) {
@@ -501,6 +553,12 @@ class WebRtcService {
     } catch (_) {
     } finally {
       session.makingOffer = false;
+      if (session.needsNegotiation &&
+          _sessions.containsKey(session.peerId) &&
+          session.pc.signalingState ==
+              RTCSignalingState.RTCSignalingStateStable) {
+        unawaited(_negotiateWithPeer(session));
+      }
     }
   }
 
@@ -691,12 +749,64 @@ class WebRtcService {
     localStream = await navigator.mediaDevices.getUserMedia(constraints);
     micMuted = false;
     camMuted = !video;
-    await Helper.setSpeakerphoneOn(video);
+    try {
+      await Helper.setSpeakerphoneOn(video);
+    } catch (_) {}
 
     for (final session in _sessions.values) {
       await _replaceTracksOnPeer(session, localStream!);
     }
     return localStream!;
+  }
+
+  /// Toggles camera during a call, or upgrades an audio-only call to video cleanly.
+  Future<bool> toggleCamOrEnableVideo({
+    VideoQualityPreset quality = VideoQualityPreset.auto,
+  }) async {
+    final existingVideo = localStream?.getVideoTracks() ?? const [];
+    if (existingVideo.isNotEmpty) {
+      camMuted = !camMuted;
+      for (final t in existingVideo) {
+        t.enabled = !camMuted;
+      }
+      return !camMuted;
+    }
+
+    // Audio-only call -> add a video track mid-call and renegotiate
+    try {
+      final camStream = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': {
+          'facingMode': 'user',
+          'width': {'ideal': quality.width},
+          'height': {'ideal': quality.height},
+          'frameRate': {'ideal': quality.fps},
+        },
+      });
+      final newVideoTracks = camStream.getVideoTracks();
+      if (newVideoTracks.isEmpty) return false;
+      final track = newVideoTracks.first;
+      if (localStream != null) {
+        await localStream!.addTrack(track);
+      } else {
+        localStream = camStream;
+      }
+      camMuted = false;
+      for (final s in _sessions.values) {
+        final senders = await s.pc.getSenders();
+        final existing =
+            senders.where((sd) => sd.track?.kind == 'video').toList();
+        if (existing.isNotEmpty) {
+          await existing.first.replaceTrack(track);
+        } else {
+          await s.pc.addTrack(track, localStream!);
+        }
+        await _negotiateWithPeer(s);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> toggleMic() async {
@@ -714,16 +824,21 @@ class WebRtcService {
   }
 
   Future<void> switchCamera() async {
+    if (isScreenSharing) return;
     final tracks = localStream?.getVideoTracks() ?? const [];
     if (tracks.isNotEmpty) {
-      await Helper.switchCamera(tracks.first);
+      try {
+        await Helper.switchCamera(tracks.first);
+      } catch (_) {}
     }
   }
 
   Future<bool> toggleScreenShare() async {
     if (isScreenSharing) {
       isScreenSharing = false;
-      await screenStream?.dispose();
+      try {
+        await screenStream?.dispose();
+      } catch (_) {}
       screenStream = null;
       if (localStream != null) {
         for (final s in _sessions.values) {
@@ -752,18 +867,20 @@ class WebRtcService {
   Future<void> applyVideoQuality(VideoQualityPreset preset) async {
     final maxBitrate = preset.maxBitrateBps;
     for (final session in _sessions.values) {
-      final senders = await session.pc.getSenders();
-      for (final sender in senders) {
-        if (sender.track?.kind == 'video') {
-          final params = sender.parameters;
-          final encodings = params.encodings;
-          if (encodings != null && encodings.isNotEmpty) {
-            encodings.first.maxBitrate = maxBitrate;
-            encodings.first.maxFramerate = preset.fps;
-            await sender.setParameters(params);
+      try {
+        final senders = await session.pc.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind == 'video') {
+            final params = sender.parameters;
+            final encodings = params.encodings;
+            if (encodings != null && encodings.isNotEmpty) {
+              encodings.first.maxBitrate = maxBitrate;
+              encodings.first.maxFramerate = preset.fps;
+              await sender.setParameters(params);
+            }
           }
         }
-      }
+      } catch (_) {}
     }
   }
 
@@ -785,10 +902,27 @@ class WebRtcService {
 
   Future<void> stopLocalMedia() async {
     isScreenSharing = false;
-    await screenStream?.dispose();
+    // Clear sender tracks so remote web/app peers don't stay stuck on a frozen frame
+    for (final session in _sessions.values) {
+      try {
+        final senders = await session.pc.getSenders();
+        for (final sender in senders) {
+          if (sender.track != null) {
+            await sender.replaceTrack(null);
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      await screenStream?.dispose();
+    } catch (_) {}
     screenStream = null;
-    await localStream?.dispose();
+    try {
+      await localStream?.dispose();
+    } catch (_) {}
     localStream = null;
+    micMuted = false;
+    camMuted = false;
   }
 
   // =========================================================================
@@ -1084,6 +1218,33 @@ class WebRtcService {
   Future<void> closePeer(String peerId) async {
     _signalQueues.remove(peerId);
     _ensureInFlight.remove(peerId);
+
+    // Abort any active incoming/outgoing file transfers for this peer
+    for (final key in _outgoingTransfers.keys
+        .where((k) => k.startsWith('$peerId:'))
+        .toList()) {
+      final out = _outgoingTransfers.remove(key);
+      if (out != null) {
+        out.aborted = true;
+        out.ackCompleter?.complete();
+        out.doneCompleter?.complete(false);
+      }
+    }
+    for (final key in _incomingByTransferKey.keys
+        .where((k) => k.startsWith('$peerId:'))
+        .toList()) {
+      final inc = _incomingByTransferKey.remove(key);
+      if (inc != null) {
+        unawaited(_abortIncoming(inc, 'Peer disconnected'));
+      }
+    }
+    for (final key in _pendingBinReady.keys
+        .where((k) => k.startsWith('$peerId:'))
+        .toList()) {
+      final c = _pendingBinReady.remove(key);
+      if (c != null && !c.isCompleted) c.complete(null);
+    }
+
     final s = _sessions.remove(peerId);
     remoteStreams.remove(peerId);
     try {

@@ -61,6 +61,7 @@ class AppController extends ChangeNotifier {
   // Call state
   bool inCall = false;
   bool callWithVideo = false;
+  DateTime? callStartedAt;
   IncomingCallInvite? incomingCall;
   Timer? _callRingTimer;
 
@@ -305,6 +306,17 @@ class AppController extends ChangeNotifier {
       }
     };
 
+    webrtc.onPeerRouteInfo = (peerId, ipFamily, candidateType) {
+      final pInfo = peers[peerId];
+      if (pInfo != null &&
+          (pInfo.ipFamily != ipFamily ||
+              pInfo.candidateType != candidateType)) {
+        pInfo.ipFamily = ipFamily;
+        pInfo.candidateType = candidateType;
+        notifyListeners();
+      }
+    };
+
     webrtc.onRemoteStreamChanged = (peerId, stream) {
       notifyListeners();
     };
@@ -416,6 +428,9 @@ class AppController extends ChangeNotifier {
     signaling.onPeerLeft = (peerId) {
       peers.remove(peerId);
       locationPins.remove(peerId);
+      if (activeChatThread == peerId) activeChatThread = 'room';
+      if (incomingTttInvite?.peerId == peerId) incomingTttInvite = null;
+      if (outgoingTttInvite?.peerId == peerId) outgoingTttInvite = null;
       webrtc.closePeer(peerId);
       notifyListeners();
     };
@@ -464,6 +479,8 @@ class AppController extends ChangeNotifier {
 
     signaling.nearby.onPeerDisconnected = (peerId) {
       peers.remove(peerId);
+      locationPins.remove(peerId);
+      if (activeChatThread == peerId) activeChatThread = 'room';
       webrtc.closePeer(peerId);
       notifyListeners();
     };
@@ -589,8 +606,34 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  int get activeTransferCount => transfers.values
+      .where((t) =>
+          t.status == TransferStatus.transferring ||
+          t.status == TransferStatus.pendingOffer)
+      .length;
+
   Future<void> leaveRoom() async {
     stopLocationSharing();
+    if (isRecordingVoice) {
+      isRecordingVoice = false;
+      _recordingStartedAt = null;
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+    }
+    for (final threadMap in _typingMap.values) {
+      for (final entry in threadMap.values) {
+        entry.timer.cancel();
+      }
+    }
+    _typingMap.clear();
+    _lastTypingSentAt = null;
+    incomingTttInvite = null;
+    outgoingTttInvite = null;
+    _pendingOutgoingFileOffers.clear();
+    if (ttt.mode == TttMode.peer) {
+      ttt = const TttGameState(mode: TttMode.bot);
+    }
     await endCall(notifyPeers: true);
     await signaling.disconnect();
     await webrtc.disposeAll();
@@ -598,6 +641,7 @@ class AppController extends ChangeNotifier {
     messages.clear();
     incomingFileOffers.clear();
     locationPins.clear();
+    activeChatThread = 'room';
     inRoom = false;
     await _stopForegroundService();
     notifyListeners();
@@ -910,6 +954,13 @@ class AppController extends ChangeNotifier {
   // Audio / Video Call Lifecycle
   // =========================================================================
 
+  Map<String, dynamic> _localMediaStatePayload() => {
+        'mic': !webrtc.micMuted,
+        'cam': !webrtc.camMuted &&
+            (webrtc.localStream?.getVideoTracks().isNotEmpty ?? false),
+        'screen': webrtc.isScreenSharing,
+      };
+
   Future<void> startCall({required bool video}) async {
     final perms = await [
       Permission.microphone,
@@ -923,11 +974,15 @@ class AppController extends ChangeNotifier {
     await webrtc.startLocalMedia(video: video, quality: videoQuality);
     inCall = true;
     callWithVideo = video;
+    callStartedAt = DateTime.now();
 
     for (final pid in peers.keys) {
       _dispatchAppPayload(pid, {
         'type': 'call-invite',
+        'senderId': myPeerId,
+        'senderName': displayName,
         'video': video,
+        'dcSig': true,
       });
     }
     notifyListeners();
@@ -947,8 +1002,15 @@ class AppController extends ChangeNotifier {
     await webrtc.startLocalMedia(video: inv.video, quality: videoQuality);
     inCall = true;
     callWithVideo = inv.video;
+    callStartedAt = DateTime.now();
+    peers[inv.peerId]?.inCall = true;
 
-    _dispatchAppPayload(inv.peerId, {'type': 'call-accept', 'video': inv.video});
+    _dispatchAppPayload(inv.peerId, {
+      'type': 'call-accept',
+      'senderId': myPeerId,
+      'dcSig': true,
+      ..._localMediaStatePayload(),
+    });
     activeTabIndex = 2; // Call Studio tab
     notifyListeners();
   }
@@ -958,7 +1020,10 @@ class AppController extends ChangeNotifier {
     if (inv == null) return;
     _callRingTimer?.cancel();
     incomingCall = null;
-    _dispatchAppPayload(inv.peerId, {'type': 'call-end'});
+    _dispatchAppPayload(inv.peerId, {
+      'type': 'call-end',
+      'senderId': myPeerId,
+    });
     notifyListeners();
   }
 
@@ -966,10 +1031,20 @@ class AppController extends ChangeNotifier {
     _callRingTimer?.cancel();
     incomingCall = null;
     if (notifyPeers && inCall) {
-      webrtc.broadcastChatJson({'type': 'call-end'});
+      webrtc.broadcastChatJson({
+        'type': 'call-end',
+        'senderId': myPeerId,
+      });
     }
     inCall = false;
     callWithVideo = false;
+    callStartedAt = null;
+    for (final p in peers.values) {
+      p.inCall = false;
+      p.micMuted = false;
+      p.camMuted = false;
+      p.screenSharing = false;
+    }
     await webrtc.stopLocalMedia();
     notifyListeners();
   }
@@ -978,20 +1053,25 @@ class AppController extends ChangeNotifier {
     await webrtc.toggleMic();
     webrtc.broadcastChatJson({
       'type': 'media-state',
-      'mic': !webrtc.micMuted,
-      'cam': !webrtc.camMuted,
-      'screen': webrtc.isScreenSharing,
+      ..._localMediaStatePayload(),
     });
     notifyListeners();
   }
 
   Future<void> toggleCam() async {
-    await webrtc.toggleCam();
+    final hasVideo = webrtc.localStream?.getVideoTracks().isNotEmpty ?? false;
+    if (!hasVideo) {
+      final camPerm = await Permission.camera.request();
+      if (!camPerm.isGranted) {
+        showToast('Camera permission is required for video.');
+        return;
+      }
+    }
+    final active = await webrtc.toggleCamOrEnableVideo(quality: videoQuality);
+    if (active) callWithVideo = true;
     webrtc.broadcastChatJson({
       'type': 'media-state',
-      'mic': !webrtc.micMuted,
-      'cam': !webrtc.camMuted,
-      'screen': webrtc.isScreenSharing,
+      ..._localMediaStatePayload(),
     });
     notifyListeners();
   }
@@ -1000,9 +1080,7 @@ class AppController extends ChangeNotifier {
     await webrtc.toggleScreenShare();
     webrtc.broadcastChatJson({
       'type': 'media-state',
-      'mic': !webrtc.micMuted,
-      'cam': !webrtc.camMuted,
-      'screen': webrtc.isScreenSharing,
+      ..._localMediaStatePayload(),
     });
     notifyListeners();
   }
@@ -1062,10 +1140,24 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void setLocationInterval(int seconds) {
+    locationIntervalSec = seconds;
+    unawaited(_savePrefs());
+    if (sharingLocation) {
+      _locationTimer?.cancel();
+      _locationTimer = Timer.periodic(
+        Duration(seconds: locationIntervalSec),
+        (_) => _pushCurrentLocation(),
+      );
+    }
+    notifyListeners();
+  }
+
   void stopLocationSharing() {
     if (!sharingLocation) return;
     sharingLocation = false;
     _locationTimer?.cancel();
+    _locationTimer = null;
     locationPins.remove(myPeerId);
     _dispatchAppPayload('room', {'type': 'location-stop'});
     notifyListeners();
@@ -1523,10 +1615,22 @@ class AppController extends ChangeNotifier {
         break;
 
       case 'call-invite':
-        final video = msg['video'] == true;
+        final video = msg['video'] != false;
+        // If already in a call, auto-join this peer cleanly like the web app
+        if (inCall) {
+          peers[peerId]?.inCall = true;
+          _dispatchAppPayload(peerId, {
+            'type': 'call-accept',
+            'senderId': myPeerId,
+            'dcSig': true,
+            ..._localMediaStatePayload(),
+          });
+          notifyListeners();
+          break;
+        }
         incomingCall = IncomingCallInvite(
           peerId: peerId,
-          peerName: pName,
+          peerName: (msg['senderName'] as String?) ?? pName,
           video: video,
         );
         _callRingTimer?.cancel();
@@ -1538,11 +1642,31 @@ class AppController extends ChangeNotifier {
         break;
 
       case 'call-accept':
+        final pInfo = peers[peerId];
+        if (pInfo != null) {
+          pInfo.inCall = true;
+          if (msg.containsKey('mic')) pInfo.micMuted = msg['mic'] == false;
+          if (msg.containsKey('cam')) pInfo.camMuted = msg['cam'] == false;
+          if (msg.containsKey('screen')) {
+            pInfo.screenSharing = msg['screen'] == true;
+          }
+        }
         showToast('$pName joined the call.');
+        notifyListeners();
         break;
 
       case 'call-end':
-        incomingCall = null;
+        if (incomingCall?.peerId == peerId) {
+          _callRingTimer?.cancel();
+          incomingCall = null;
+        }
+        final endPeer = peers[peerId];
+        if (endPeer != null) {
+          endPeer.inCall = false;
+          endPeer.micMuted = false;
+          endPeer.camMuted = false;
+          endPeer.screenSharing = false;
+        }
         showToast('$pName left the call.');
         notifyListeners();
         break;
@@ -1550,6 +1674,7 @@ class AppController extends ChangeNotifier {
       case 'media-state':
         final pInfo = peers[peerId];
         if (pInfo != null) {
+          pInfo.inCall = true;
           pInfo.micMuted = msg['mic'] == false;
           pInfo.camMuted = msg['cam'] == false;
           pInfo.screenSharing = msg['screen'] == true;

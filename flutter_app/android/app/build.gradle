@@ -42,7 +42,6 @@ android {
         targetSdk = 34
         versionCode = flutterVersionCode.toInteger()
         versionName = flutterVersionName
-        multiDexEnabled = true
     }
 
     buildTypes {
@@ -50,8 +49,9 @@ android {
             // Signed with debug keys for direct sideloading from GitHub Actions builds.
             // Replace with your release keystore in key.properties before Play Store upload.
             signingConfig = signingConfigs.debug
-            minifyEnabled = false
-            shrinkResources = false
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }
 }

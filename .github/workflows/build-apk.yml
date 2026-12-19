@@ -66,14 +66,14 @@ jobs:
         working-directory: flutter_app
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Build Split & Universal Release APKs
+      - name: Build Lean Split Release APKs
         working-directory: flutter_app
         env:
           CF_APP_KEY: ${{ secrets.CF_APP_KEY }}
         run: |
           CLEAN_KEY="$(printf '%s' "$CF_APP_KEY" | tr -d '\r\n' | xargs)"
-          flutter build apk --release --split-per-abi --dart-define=CF_APP_KEY="$CLEAN_KEY"
-          flutter build apk --release --dart-define=CF_APP_KEY="$CLEAN_KEY"
+          flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols --dart-define=CF_APP_KEY="$CLEAN_KEY"
+          ls -lh build/app/outputs/flutter-apk/*.apk
 
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4

@@ -76,29 +76,38 @@ class _FileShareTabState extends State<FileShareTab> {
     final isNearby = c.signalingMode == SignalingMode.nearby;
     final nearbyDevices = c.signaling.nearby.discovered.values.toList();
     final transferList = c.transfers.values.toList().reversed.toList();
+    if (_targetPeerOrRoom != 'room' && !c.peers.containsKey(_targetPeerOrRoom)) {
+      _targetPeerOrRoom = 'room';
+    }
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // Transport Banner
-        Container(
+        // Glassy Transport Banner
+        GlassSurface(
+          borderRadius: BorderRadius.circular(18),
           padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            color: (isNearby ? Colors.blue : const Color(0xFF10B981))
-                .withValues(alpha: 0.1),
-            border: Border.all(
-              color: (isNearby ? Colors.blue : const Color(0xFF10B981))
-                  .withValues(alpha: 0.35),
-            ),
-          ),
+          tint: (isNearby ? AppTheme.info : AppTheme.accent)
+              .withValues(alpha: 0.09),
+          borderColor: (isNearby ? AppTheme.info : AppTheme.accent)
+              .withValues(alpha: 0.28),
           child: Row(
             children: [
-              Icon(
-                isNearby
-                    ? Icons.bluetooth_connected_rounded
-                    : Icons.cloud_done_outlined,
-                color: isNearby ? Colors.blue : const Color(0xFF10B981),
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: (isNearby ? AppTheme.info : AppTheme.accent)
+                      .withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  isNearby
+                      ? Icons.bluetooth_connected_rounded
+                      : Icons.cloud_done_outlined,
+                  color: isNearby ? AppTheme.info : AppTheme.accent,
+                  size: 20,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -107,14 +116,18 @@ class _FileShareTabState extends State<FileShareTab> {
                   children: [
                     Text(
                       isNearby
-                          ? 'Offline Nearby Transfer Active'
-                          : 'Internet Encrypted P2P File Stream',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                          ? 'Offline Nearby Active'
+                          : 'Encrypted P2P File Stream',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       isNearby
-                          ? 'Uses Bluetooth + Wi-Fi Direct + Hotspot · Streams directly to disk'
-                          : 'Zero-server WebRTC binary stream · Auto <=10MB · Prompt >10MB',
+                          ? 'Bluetooth · Wi-Fi Direct · Hotspot · Streams directly to disk'
+                          : 'Zero-server binary stream · Auto ≤10 MB · Prompt >10 MB',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -251,6 +264,7 @@ class _FileShareTabState extends State<FileShareTab> {
         if (c.incomingFileOffers.isNotEmpty) ...[
           const SizedBox(height: 14),
           ...c.incomingFileOffers.map((offer) => Card(
+                margin: const EdgeInsets.only(bottom: 10),
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(

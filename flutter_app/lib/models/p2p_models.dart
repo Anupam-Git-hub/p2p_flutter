@@ -264,6 +264,8 @@ class PeerInfo {
   bool supportsRtcSignal;
   bool supportsBinFile;
   int latencyMs;
+  String? ipFamily; // 'IPv6' or 'IPv4'
+  String? candidateType; // 'host', 'srflx', 'prflx', 'relay'
   DateTime lastSeen;
   String? nearbyEndpointId;
   String? lanAddress;
@@ -282,6 +284,8 @@ class PeerInfo {
     this.supportsRtcSignal = true,
     this.supportsBinFile = true,
     this.latencyMs = 0,
+    this.ipFamily,
+    this.candidateType,
     DateTime? lastSeen,
     this.nearbyEndpointId,
     this.lanAddress,
@@ -292,6 +296,13 @@ class PeerInfo {
       dataChannelOpen ||
       connectionState == 'connected' ||
       nearbyEndpointId != null;
+
+  String get initials {
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
 }
 
 class DiscoveredNearbyDevice {

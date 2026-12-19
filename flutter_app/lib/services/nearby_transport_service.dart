@@ -173,7 +173,10 @@ class NearbyTransportService {
 
     if (device.isLanPeer && device.host != null && device.port != null) {
       try {
-        final ws = await WebSocket.connect('ws://${device.host}:${device.port}')
+        final formattedHost = device.host!.contains(':')
+            ? '[${device.host}]'
+            : device.host!;
+        final ws = await WebSocket.connect('ws://$formattedHost:${device.port}')
             .timeout(const Duration(seconds: 6));
         _attachLanSocket(ws, remotePeerIdHint: device.peerId, remoteNameHint: device.displayName);
       } catch (e) {
@@ -402,12 +405,21 @@ class NearbyTransportService {
 
       if (done) {
         final tempFile = _activeIncomingTempFiles.remove(update.id);
-        final fileName = (inMeta['fileName'] as String?) ?? 'received_${update.id}';
+        final rawName =
+            (inMeta['fileName'] as String?) ?? 'received_${update.id}';
+        final safeName = rawName
+            .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+            .replaceAll('..', '_')
+            .trim();
+        final fileName = safeName.isEmpty ? 'received_${update.id}' : safeName;
         if (tempFile != null && await tempFile.exists()) {
           final dir = await getApplicationDocumentsDirectory();
           final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
           if (!await saveDir.exists()) await saveDir.create(recursive: true);
-          final targetPath = p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$fileName');
+          final targetPath = p.join(
+            saveDir.path,
+            '${DateTime.now().millisecondsSinceEpoch}_$fileName',
+          );
           await tempFile.copy(targetPath);
           finalPath = targetPath;
         }
@@ -437,14 +449,35 @@ class NearbyTransportService {
 
   Future<void> _startLanDiscovery() async {
     try {
-      _lanWsServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      // Dual-stack IPv6 + IPv4 listener with graceful IPv4-only fallback
+      try {
+        _lanWsServer = await HttpServer.bind(
+          InternetAddress.anyIPv6,
+          0,
+          v6Only: false,
+        );
+      } catch (_) {
+        _lanWsServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      }
       _lanWsPort = _lanWsServer!.port;
       _lanWsServer!.transform(WebSocketTransformer()).listen((WebSocket ws) {
         _attachLanSocket(ws);
       });
 
-      _udpSocket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, _lanUdpPort,
-          reuseAddress: true, reusePort: true);
+      try {
+        _udpSocket = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          _lanUdpPort,
+          reuseAddress: true,
+          reusePort: true,
+        );
+      } catch (_) {
+        _udpSocket = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          _lanUdpPort,
+          reuseAddress: true,
+        );
+      }
       _udpSocket!.broadcastEnabled = true;
 
       _udpSocket!.listen((event) {

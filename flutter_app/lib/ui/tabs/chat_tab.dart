@@ -24,15 +24,29 @@ class _ChatTabState extends State<ChatTab> {
   ];
 
   final _inputCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
   final _audioPlayer = AudioPlayer();
   String? _playingId;
   bool _showEmojis = false;
+  int _lastMsgCount = 0;
 
   @override
   void dispose() {
     _inputCtrl.dispose();
+    _scrollCtrl.dispose();
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      _scrollCtrl.animateTo(
+        _scrollCtrl.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   Future<void> _playAudio(ChatMessage msg) async {
@@ -68,6 +82,12 @@ class _ChatTabState extends State<ChatTab> {
     final threadMsgs = c.messages
         .where((m) => m.thread == c.activeChatThread)
         .toList();
+    if (threadMsgs.length > _lastMsgCount) {
+      _lastMsgCount = threadMsgs.length;
+      _scrollToBottom();
+    } else if (threadMsgs.length < _lastMsgCount) {
+      _lastMsgCount = threadMsgs.length;
+    }
     final typingNames = c.typingNamesForThread(c.activeChatThread);
 
     return Column(
@@ -110,29 +130,47 @@ class _ChatTabState extends State<ChatTab> {
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          c.activeChatThread == 'room'
-                              ? 'Shared room is ready'
-                              : 'Private conversation',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 14),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          c.peers.isEmpty
-                              ? 'Waiting for peers to join...'
-                              : 'Say hello, send a voice note, or attach any file.',
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
+                    child: GlassSurface(
+                      borderRadius: BorderRadius.circular(20),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 22,
+                        vertical: 18,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            c.activeChatThread == 'room'
+                                ? Icons.forum_outlined
+                                : Icons.lock_outline,
+                            size: 28,
+                            color: AppTheme.accent,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            c.activeChatThread == 'room'
+                                ? 'Shared room is ready'
+                                : 'Private conversation',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14.5,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            c.peers.isEmpty
+                                ? 'Waiting for peers to join…'
+                                : 'Say hello, send a voice note, or attach any file.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 )
               : ListView.builder(
+                  controller: _scrollCtrl,
                   padding: const EdgeInsets.all(14),
                   itemCount: threadMsgs.length,
                   itemBuilder: (ctx, i) {
@@ -148,15 +186,24 @@ class _ChatTabState extends State<ChatTab> {
                           maxWidth: MediaQuery.of(context).size.width * 0.78,
                         ),
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(16),
+                            topRight: const Radius.circular(16),
+                            bottomLeft: Radius.circular(m.isSelf ? 16 : 4),
+                            bottomRight: Radius.circular(m.isSelf ? 4 : 16),
+                          ),
                           color: m.isSelf
                               ? Theme.of(context)
                                   .colorScheme
                                   .primary
-                                  .withValues(alpha: 0.16)
-                              : Theme.of(context).cardTheme.color,
+                                  .withValues(alpha: 0.14)
+                              : Theme.of(context)
+                                  .cardTheme
+                                  .color,
                           border: Border.all(
-                            color: Theme.of(context).dividerColor,
+                            color: m.isSelf
+                                ? AppTheme.accent.withValues(alpha: 0.25)
+                                : Theme.of(context).dividerColor,
                           ),
                         ),
                         child: Column(
@@ -283,61 +330,76 @@ class _ChatTabState extends State<ChatTab> {
             ),
           ),
 
-        // Quick Composer Bar matching HTML
+        // Glassy Quick Composer Bar
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(6, 6, 10, 10),
-            child: Row(
-              children: [
-                IconButton(
-                  onPressed: () => setState(() => _showEmojis = !_showEmojis),
-                  icon: Icon(
-                    _showEmojis
-                        ? Icons.keyboard_alt_outlined
-                        : Icons.sentiment_satisfied_alt_outlined,
-                  ),
-                  tooltip: 'Emoji',
-                ),
-                IconButton(
-                  onPressed: _attachFile,
-                  icon: const Icon(Icons.attach_file),
-                  tooltip: 'Send file',
-                ),
-                IconButton(
-                  onPressed: c.toggleVoiceNoteRecording,
-                  icon: Icon(
-                    c.isRecordingVoice ? Icons.stop_circle : Icons.mic_none,
-                    color: c.isRecordingVoice ? Colors.red : null,
-                  ),
-                  tooltip: c.isRecordingVoice
-                      ? 'Stop & Send Voice Note'
-                      : 'Record Voice Note',
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _inputCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'Message...',
-                      isDense: true,
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+            child: GlassSurface(
+              borderRadius: BorderRadius.circular(20),
+              padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () =>
+                        setState(() => _showEmojis = !_showEmojis),
+                    icon: Icon(
+                      _showEmojis
+                          ? Icons.keyboard_alt_outlined
+                          : Icons.sentiment_satisfied_alt_outlined,
+                      size: 21,
                     ),
-                    onChanged: (v) => c.notifyTyping(v.trim().isNotEmpty),
-                    onSubmitted: (v) {
-                      c.sendChatMessage(v);
-                      _inputCtrl.clear();
-                    },
+                    tooltip: 'Emoji',
                   ),
-                ),
-                const SizedBox(width: 6),
-                IconButton.filled(
-                  onPressed: () {
-                    c.sendChatMessage(_inputCtrl.text);
-                    _inputCtrl.clear();
-                    if (_showEmojis) setState(() => _showEmojis = false);
-                  },
-                  icon: const Icon(Icons.send_rounded),
-                ),
-              ],
+                  IconButton(
+                    onPressed: _attachFile,
+                    icon: const Icon(Icons.attach_file, size: 20),
+                    tooltip: 'Send file',
+                  ),
+                  IconButton(
+                    onPressed: c.toggleVoiceNoteRecording,
+                    icon: Icon(
+                      c.isRecordingVoice ? Icons.stop_circle : Icons.mic_none,
+                      size: 21,
+                      color: c.isRecordingVoice ? Colors.red : null,
+                    ),
+                    tooltip: c.isRecordingVoice
+                        ? 'Stop & Send Voice Note'
+                        : 'Record Voice Note',
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: _inputCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Message…',
+                        isDense: true,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        contentPadding: EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                      ),
+                      onChanged: (v) => c.notifyTyping(v.trim().isNotEmpty),
+                      onSubmitted: (v) {
+                        c.sendChatMessage(v);
+                        _inputCtrl.clear();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filled(
+                    onPressed: () {
+                      c.sendChatMessage(_inputCtrl.text);
+                      _inputCtrl.clear();
+                      if (_showEmojis) setState(() => _showEmojis = false);
+                    },
+                    icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
