@@ -45,6 +45,17 @@ class SignalingService {
 
   static String get _cleanAppKey => _cfAppKey.trim();
   static bool get hasBundledAppKey => _cleanAppKey.isNotEmpty;
+  String get cfHost => _cfHost;
+  int get totalBrokerCount => _brokers.length;
+  int get connectedBrokerCount => _connectedMqttBrokers.length;
+  List<({String name, String host, String status})> get brokerStatuses =>
+      _brokers.map((cfg) {
+        final host = Uri.tryParse(cfg.wsUrl)?.host ?? cfg.wsUrl;
+        final state = _connectedMqttBrokers.contains(cfg.name)
+            ? 'connected'
+            : (_failedMqttBrokers.contains(cfg.name) ? 'error' : 'connecting');
+        return (name: cfg.name, host: host, status: state);
+      }).toList();
   String? get roomHashPrefix =>
       (_crypto != null && _crypto!.roomHash.length >= 8)
           ? _crypto!.roomHash.substring(0, 8)

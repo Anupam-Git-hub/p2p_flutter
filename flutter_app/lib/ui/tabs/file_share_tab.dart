@@ -170,6 +170,10 @@ class _FileShareTabState extends State<FileShareTab> {
                     ...nearbyDevices.map((dev) => ListTile(
                           contentPadding: EdgeInsets.zero,
                           leading: CircleAvatar(
+                            backgroundColor:
+                                AppTheme.accent.withValues(alpha: 0.14),
+                            foregroundColor:
+                                Theme.of(context).colorScheme.onSurface,
                             child: Icon(dev.isLanPeer
                                 ? Icons.wifi
                                 : Icons.bluetooth),
@@ -213,6 +217,8 @@ class _FileShareTabState extends State<FileShareTab> {
                     initialValue: c.peers.containsKey(_targetPeerOrRoom)
                         ? _targetPeerOrRoom
                         : 'room',
+                    dropdownColor: Theme.of(context).colorScheme.surface,
+                    style: Theme.of(context).textTheme.bodyMedium,
                     decoration: const InputDecoration(labelText: 'Send To'),
                     items: [
                       DropdownMenuItem(

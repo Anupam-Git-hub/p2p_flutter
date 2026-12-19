@@ -6,8 +6,6 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
-import '../../services/crypto_service.dart';
-import '../../services/signaling_service.dart';
 import '../tabs/call_tab.dart';
 import '../tabs/chat_tab.dart';
 import '../tabs/file_share_tab.dart';
@@ -15,6 +13,7 @@ import '../tabs/game_tab.dart';
 import '../tabs/map_tab.dart';
 import '../theme/app_theme.dart';
 import '../widgets/leave_room_dialog.dart';
+import '../widgets/peers_and_connection_sheets.dart';
 import '../widgets/qr_pair_sheet.dart';
 
 class RoomShellScreen extends StatelessWidget {
@@ -45,144 +44,45 @@ class RoomShellScreen extends StatelessWidget {
     );
   }
 
-  void _openInspector(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: Theme.of(ctx).dividerColor,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Connection Inspector',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _openShareSheet(context);
-                    },
-                    icon: const Icon(Icons.ios_share, size: 16),
-                    label: const Text('Invite'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              _InspectorRow(label: 'Mode', value: controller.signalingMode.title),
-              _InspectorRow(
-                label: 'Status',
-                value:
-                    controller.signaling.statusDetail ?? controller.signaling.status,
-              ),
-              if (controller.signalingMode == SignalingMode.cf)
-                _InspectorRow(
-                  label: 'App Key',
-                  value: SignalingService.hasBundledAppKey
-                      ? 'Bundled (X-App-Key sent)'
-                      : 'Not bundled (missing CF_APP_KEY)',
-                  valueColor: SignalingService.hasBundledAppKey
-                      ? AppTheme.accent
-                      : Colors.amber,
-                ),
-              _InspectorRow(
-                label: 'Room',
-                value: CryptoService.sanitizeRoomName(controller.roomName),
-                mono: true,
-              ),
-              if (controller.signaling.roomHashPrefix != null)
-                _InspectorRow(
-                  label: 'Hash',
-                  value: controller.signaling.roomHashPrefix!,
-                  mono: true,
-                ),
-              _InspectorRow(
-                label: 'Peer ID',
-                value: controller.myPeerId,
-                mono: true,
-              ),
-              const Divider(height: 24),
-              Text(
-                'Connected Peers (${controller.peers.length})',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-              const SizedBox(height: 8),
-              if (controller.peers.isEmpty)
-                Text(
-                  'No peers yet. Share the room link or wait on the same room name & key.',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
-              ...controller.peers.values.map(
-                (p) => Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Theme.of(ctx).dividerColor),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              p.name,
-                              style: const TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${p.via.join(' · ')} · ${p.connectionState}'
-                              '${p.ipFamily != null ? ' · ${p.ipFamily}' : ''}'
-                              '${p.candidateType != null ? ' (${p.candidateType})' : ''}'
-                              '${p.latencyMs > 0 ? ' · ${p.latencyMs} ms' : ''}',
-                              style: Theme.of(ctx).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(
-                        p.isConnected ? Icons.check_circle : Icons.sync,
-                        size: 19,
-                        color: p.isConnected ? AppTheme.accent : Colors.amber,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   void _openQrPairing(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => QrPairSheet(controller: controller),
     );
+  }
+
+  void _openPeersSheet(BuildContext context) {
+    showConnectedPeersSheet(
+      context,
+      controller: controller,
+      onOpenShare: () => _openShareSheet(context),
+      onOpenQrPair: () => _openQrPairing(context),
+    );
+  }
+
+  void _openConnectionSheet(BuildContext context) {
+    showConnectionMethodsSheet(
+      context,
+      controller: controller,
+      onOpenShare: () => _openShareSheet(context),
+      onOpenQrPair: () => _openQrPairing(context),
+    );
+  }
+
+  String _shortConnectionLabel(AppController c) {
+    switch (c.signalingMode) {
+      case SignalingMode.cf:
+        return 'Cloudflare';
+      case SignalingMode.manual:
+        return 'Manual QR';
+      case SignalingMode.mqttEnc:
+        return 'MQTT Enc ${c.signaling.connectedBrokerCount}/${c.signaling.totalBrokerCount}';
+      case SignalingMode.mqtt:
+        return 'MQTT ${c.signaling.connectedBrokerCount}/${c.signaling.totalBrokerCount}';
+      case SignalingMode.nearby:
+        return 'Nearby';
+    }
   }
 
   @override
@@ -268,7 +168,7 @@ class RoomShellScreen extends StatelessWidget {
                         ),
                         Text(
                           sigError
-                              ? 'Relay error · Tap (i) for details'
+                              ? 'Relay error · Tap Connection for details'
                               : '${c.signalingMode.badge} · ${c.peers.length} peer${c.peers.length == 1 ? '' : 's'}',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 fontSize: 11.5,
@@ -287,15 +187,6 @@ class RoomShellScreen extends StatelessWidget {
                         onPressed: () => _openQrPairing(context),
                         icon: const Icon(Icons.qr_code_2, size: 21),
                         tooltip: 'Manual QR Pair',
-                      ),
-                      IconButton(
-                        onPressed: () => _openInspector(context),
-                        icon: Icon(
-                          Icons.info_outline,
-                          size: 20,
-                          color: sigError ? Colors.redAccent : null,
-                        ),
-                        tooltip: 'Connection Inspector',
                       ),
                       IconButton(
                         onPressed: c.toggleTheme,
@@ -324,6 +215,44 @@ class RoomShellScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
+              // Dedicated quick-access buttons for Connected Peers & Connection Methods
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _HeaderQuickButton(
+                        icon: Icons.people_outline_rounded,
+                        label: 'Peers (${c.peers.length})',
+                        dotColor: c.peers.isNotEmpty
+                            ? AppTheme.accent
+                            : (isDark
+                                ? const Color(0xFF71717A)
+                                : const Color(0xFFA1A1AA)),
+                        onTap: () => _openPeersSheet(context),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _HeaderQuickButton(
+                        icon: Icons.hub_outlined,
+                        label: _shortConnectionLabel(c),
+                        dotColor: sigError
+                            ? AppTheme.danger
+                            : (sigConnected
+                                ? AppTheme.accent
+                                : (isDark
+                                    ? const Color(0xFFFBBF24)
+                                    : const Color(0xFFB45309))),
+                        borderColor: sigError
+                            ? AppTheme.danger.withValues(alpha: 0.45)
+                            : null,
+                        onTap: () => _openConnectionSheet(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               if (sigError && c.signaling.statusDetail != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -546,51 +475,76 @@ class RoomShellScreen extends StatelessWidget {
   }
 }
 
-class _InspectorRow extends StatelessWidget {
+class _HeaderQuickButton extends StatelessWidget {
+  final IconData icon;
   final String label;
-  final String value;
-  final Color? valueColor;
-  final bool mono;
+  final Color dotColor;
+  final Color? borderColor;
+  final VoidCallback onTap;
 
-  const _InspectorRow({
+  const _HeaderQuickButton({
+    required this.icon,
     required this.label,
-    required this.value,
-    this.valueColor,
-    this.mono = false,
+    required this.dotColor,
+    this.borderColor,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 74,
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fill = isDark
+        ? AppTheme.cardDark.withValues(alpha: 0.72)
+        : Colors.white.withValues(alpha: 0.86);
+    final stroke = borderColor ??
+        (isDark
+            ? Colors.white.withValues(alpha: 0.10)
+            : Colors.black.withValues(alpha: 0.08));
+
+    return Material(
+      color: fill,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: stroke),
           ),
-          Expanded(
-            child: SelectableText(
-              value,
-              style: mono
-                  ? AppTheme.monoStyle(
-                      context,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: valueColor,
-                    )
-                  : TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: valueColor,
-                    ),
-            ),
+          child: Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Icon(icon, size: 15.5),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

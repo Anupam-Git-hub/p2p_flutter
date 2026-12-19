@@ -206,6 +206,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Theme.of(context).dividerColor),
                   ),
                   child: QrImageView(
                     data: _generatedCode!,
