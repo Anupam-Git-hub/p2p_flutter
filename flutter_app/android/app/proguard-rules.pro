@@ -24,6 +24,8 @@
 -dontwarn com.google.mlkit.**
 
 # Suppress harmless optional warnings during R8 shrink
+# (Flutter references Play Core deferred components optionally when not using dynamic feature delivery)
+-dontwarn com.google.android.play.core.**
 -dontwarn javax.annotation.**
 -dontwarn java.lang.invoke.**
 -dontwarn org.conscrypt.**
