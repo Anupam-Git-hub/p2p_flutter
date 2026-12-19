@@ -407,8 +407,24 @@ class RoomShellScreen extends StatelessWidget {
               Expanded(
                 child: RepaintBoundary(
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
+                    duration: const Duration(milliseconds: 240),
                     switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, 0.025),
+                          end: Offset.zero,
+                        ).animate(
+                          CurvedAnimation(
+                            parent: anim,
+                            curve: Curves.easeOutCubic,
+                          ),
+                        ),
+                        child: child,
+                      ),
+                    ),
                     child: KeyedSubtree(
                       key: ValueKey<int>(c.activeTabIndex),
                       child: pages[c.activeTabIndex],
@@ -576,6 +592,7 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final previewLink = c.buildWebsiteOrHashInvite();
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -600,7 +617,7 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
               ),
             ),
             const Text(
-              'Share Room (Web + App)',
+              'Share Room Link (Web + App)',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -609,40 +626,56 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
             ),
             const SizedBox(height: 5),
             Text(
-              'Share an app deep link or your website room link so others join straight into this room.',
+              'Send one clickable HTTPS link—friends can open it in the browser or right inside the Android app.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Theme.of(context).dividerColor),
+              ),
+              child: SelectableText(
+                previewLink,
+                style: AppTheme.monoStyle(context, fontSize: 11.5),
+              ),
+            ),
+            const SizedBox(height: 12),
             TextField(
               controller: _siteCtrl,
               decoration: InputDecoration(
-                labelText: 'Website URL (optional)',
-                hintText: 'https://anupam-git-hub.github.io/p2p_connect',
+                labelText: 'Invite site URL',
+                hintText: AppController.defaultWebSiteBaseUrl,
                 suffixIcon: IconButton(
                   icon: const Icon(Icons.save_outlined, size: 19),
                   tooltip: 'Save website URL',
                   onPressed: () {
                     c.setWebSiteBaseUrl(_siteCtrl.text);
-                    c.showToast('Website URL saved for invite links.');
+                    setState(() {});
+                    c.showToast('Invite URL updated.');
                   },
                 ),
               ),
-              onSubmitted: c.setWebSiteBaseUrl,
+              onSubmitted: (v) {
+                c.setWebSiteBaseUrl(v);
+                setState(() {});
+              },
             ),
             const SizedBox(height: 14),
             FilledButton.icon(
               onPressed: () {
                 c.setWebSiteBaseUrl(_siteCtrl.text);
-                final appUrl = c.buildAppDeepLink();
-                final webUrl = c.buildWebsiteOrHashInvite();
-                final msg = c.webSiteBaseUrl.isNotEmpty
-                    ? 'Join my P2P Room:\nApp: $appUrl\nWeb: $webUrl'
-                    : 'Join my P2P Room:\nApp link: $appUrl\nWeb hash: $webUrl';
+                final link = c.buildWebsiteOrHashInvite();
                 Navigator.pop(context);
-                Share.share(msg, subject: 'Join P2P Room: ${c.roomName}');
+                Share.share(
+                  'Join my P2P Room:\n$link',
+                  subject: 'Join P2P Room: ${c.roomName}',
+                );
               },
               icon: const Icon(Icons.share, size: 18),
-              label: const Text('Share Invite (Web + App)'),
+              label: const Text('Share Invite Link'),
             ),
             const SizedBox(height: 8),
             Row(
@@ -650,27 +683,27 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: () {
-                      final link = c.buildAppDeepLink();
+                      c.setWebSiteBaseUrl(_siteCtrl.text);
+                      final link = c.buildWebsiteOrHashInvite();
                       Clipboard.setData(ClipboardData(text: link));
                       Navigator.pop(context);
-                      c.showToast('Copied app link.');
+                      c.showToast('Copied invite link.');
                     },
-                    icon: const Icon(Icons.android, size: 17),
-                    label: const Text('Copy App Link'),
+                    icon: const Icon(Icons.link_rounded, size: 18),
+                    label: const Text('Copy Link'),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: () {
-                      c.setWebSiteBaseUrl(_siteCtrl.text);
-                      final link = c.buildWebsiteOrHashInvite();
+                      final link = c.buildAppDeepLink();
                       Clipboard.setData(ClipboardData(text: link));
                       Navigator.pop(context);
-                      c.showToast('Copied web link.');
+                      c.showToast('Copied app-only link.');
                     },
-                    icon: const Icon(Icons.language, size: 17),
-                    label: const Text('Copy Web Link'),
+                    icon: const Icon(Icons.android, size: 17),
+                    label: const Text('App-Only'),
                   ),
                 ),
               ],

@@ -79,6 +79,17 @@
                 <data android:scheme="p2proom" />
             </intent-filter>
 
+            <!-- Universal Web + App link: https://anupam-git-hub.github.io/p2p_connect/#m=cf&room=...&k=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="anupam-git-hub.github.io"
+                    android:pathPrefix="/p2p_connect" />
+            </intent-filter>
+
             <!-- Share website room link directly into P2P Room from Chrome / any app -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

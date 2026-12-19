@@ -225,7 +225,15 @@ class AppTheme {
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: Colors.white.withValues(alpha: 0.88),
+        brightness: Brightness.light,
+        color: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return chipSelectedBg;
+          if (states.contains(WidgetState.disabled)) {
+            return const Color(0xFFF4F4F5);
+          }
+          return Colors.white;
+        }),
+        backgroundColor: Colors.white,
         selectedColor: chipSelectedBg,
         disabledColor: const Color(0xFFF4F4F5),
         checkmarkColor: chipSelectedFg,
@@ -242,11 +250,6 @@ class AppTheme {
                 : (selected ? chipSelectedFg : fg),
           );
         }),
-        secondaryLabelStyle: const TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
-          color: chipSelectedFg,
-        ),
         iconTheme: const IconThemeData(color: fg, size: 17),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(
@@ -485,7 +488,15 @@ class AppTheme {
         ),
       ),
       chipTheme: ChipThemeData(
-        backgroundColor: inputDark.withValues(alpha: 0.86),
+        brightness: Brightness.dark,
+        color: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return chipSelectedBg;
+          if (states.contains(WidgetState.disabled)) {
+            return const Color(0xFF181B22);
+          }
+          return inputDark;
+        }),
+        backgroundColor: inputDark,
         selectedColor: chipSelectedBg,
         disabledColor: const Color(0xFF181B22),
         checkmarkColor: chipSelectedFg,
@@ -502,11 +513,6 @@ class AppTheme {
                 : (selected ? chipSelectedFg : fg),
           );
         }),
-        secondaryLabelStyle: const TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
-          color: chipSelectedFg,
-        ),
         iconTheme: const IconThemeData(color: fg, size: 17),
       ),
       segmentedButtonTheme: SegmentedButtonThemeData(

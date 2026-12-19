@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as std_crypto;
+import 'package:flutter/services.dart';
 import 'package:pointycastle/export.dart';
 
 class RoomCryptoKeys {
@@ -24,6 +25,9 @@ class CryptoService {
   static const int _pbkdf2Iterations = 100000;
   static const int _ivLength = 12;
   static const int _maxEncryptedChars = 48000;
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.p2proom.app/native');
+  static final Map<String, RoomCryptoKeys> _keyCache = {};
   static final Random _rng = Random.secure();
 
   /// Exact cycling display-name examples (`gn`) from the HTML file.
@@ -85,21 +89,47 @@ class CryptoService {
     return out;
   }
 
-  /// Derives {roomHash, aesKey} off the UI thread using Isolate.run so Android 12
-  /// never freezes / triggers ANR during 100,000 PBKDF2-SHA256 iterations.
+  /// Derives {roomHash, aesKey} matching WebCrypto PBKDF2-SHA256 (100k iterations).
+  /// Fast path: in-memory cache (0 ms) -> native Android BoringSSL (~20-60 ms)
+  /// -> pure-Dart Isolate.run fallback (for older Android API <26 or non-ASCII).
   static Future<RoomCryptoKeys> deriveRoomKeys(
     String room,
     String passphrase,
-  ) {
+  ) async {
     final cleanRoom = sanitizeRoomName(room);
     final cleanPass = passphrase.trim();
-    return Isolate.run(() {
-      final passwordBytes = utf8.encode('$cleanRoom $cleanPass');
-      final saltBytes = utf8.encode('p2p-room-v1:salt:$cleanRoom');
+    final cacheKey = '$cleanRoom\u0000$cleanPass';
+    final cached = _keyCache[cacheKey];
+    if (cached != null) return cached;
 
+    final passwordStr = '$cleanRoom $cleanPass';
+    final saltBytes = Uint8List.fromList(utf8.encode('p2p-room-v1:salt:$cleanRoom'));
+
+    try {
+      final nativeRes = await _nativeChannel.invokeMethod<dynamic>(
+        'deriveRoomKeys',
+        <String, dynamic>{
+          'password': passwordStr,
+          'salt': saltBytes,
+          'iterations': _pbkdf2Iterations,
+        },
+      );
+      if (nativeRes is Map) {
+        final hash = nativeRes['roomHash'] as String?;
+        final aes = nativeRes['aesKey'];
+        if (hash != null && hash.length == 64 && aes is Uint8List && aes.length == 32) {
+          final keys = RoomCryptoKeys(roomHash: hash, aesKey: aes);
+          _keyCache[cacheKey] = keys;
+          return keys;
+        }
+      }
+    } catch (_) {}
+
+    final keys = await Isolate.run(() {
+      final passwordBytes = utf8.encode(passwordStr);
       final derivator = PBKDF2KeyDerivator(HMac(SHA256Digest(), 64))
         ..init(Pbkdf2Parameters(
-          Uint8List.fromList(saltBytes),
+          saltBytes,
           _pbkdf2Iterations,
           64,
         ));
@@ -111,6 +141,8 @@ class CryptoService {
       final digest = std_crypto.sha256.convert(roomPreimage);
       return RoomCryptoKeys(roomHash: digest.toString(), aesKey: aesKey);
     });
+    _keyCache[cacheKey] = keys;
+    return keys;
   }
 
   static String encryptJson(Uint8List aesKey, Map<String, dynamic> payload) {

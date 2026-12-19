@@ -38,7 +38,9 @@ class AppController extends ChangeNotifier {
   int locationIntervalSec = 15;
   bool locationConsentGiven = false;
   bool tttMuted = false;
-  String webSiteBaseUrl = '';
+  static const String defaultWebSiteBaseUrl =
+      'https://anupam-git-hub.github.io/p2p_connect';
+  String webSiteBaseUrl = defaultWebSiteBaseUrl;
   bool invitePrefilledFromLink = false;
   String? pendingManualSignalFromLink;
 
@@ -112,7 +114,8 @@ class AppController extends ChangeNotifier {
     locationIntervalSec = prefs.getInt('locInterval') ?? 15;
     locationConsentGiven = prefs.getBool('locConsent') ?? false;
     tttMuted = prefs.getBool('tttMuted') ?? false;
-    webSiteBaseUrl = prefs.getString('webSiteBaseUrl') ?? '';
+    final savedSite = (prefs.getString('webSiteBaseUrl') ?? '').trim();
+    webSiteBaseUrl = savedSite.isNotEmpty ? savedSite : defaultWebSiteBaseUrl;
     await _refreshSavedFilesList();
     notifyListeners();
   }
@@ -132,7 +135,11 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setWebSiteBaseUrl(String url) async {
-    webSiteBaseUrl = url.trim().replaceAll(RegExp(r'#.*$'), '').replaceAll(RegExp(r'/+$'), '');
+    final cleaned = url
+        .trim()
+        .replaceAll(RegExp(r'#.*$'), '')
+        .replaceAll(RegExp(r'/+$'), '');
+    webSiteBaseUrl = cleaned.isNotEmpty ? cleaned : defaultWebSiteBaseUrl;
     await _savePrefs();
     notifyListeners();
   }
@@ -150,11 +157,9 @@ class AppController extends ChangeNotifier {
   String buildAppDeepLink() => 'p2proom://join#${buildInviteFragment()}';
 
   String buildWebsiteOrHashInvite() {
-    final frag = '#${buildInviteFragment()}';
-    if (webSiteBaseUrl.isNotEmpty) {
-      return '$webSiteBaseUrl/$frag';
-    }
-    return frag;
+    final base = webSiteBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final resolved = base.isNotEmpty ? base : defaultWebSiteBaseUrl;
+    return '$resolved/#${buildInviteFragment()}';
   }
 
   bool applyInviteLink(String rawInput, {bool showFeedback = true}) {
@@ -594,11 +599,13 @@ class AppController extends ChangeNotifier {
       );
 
       inRoom = true;
-      await _startForegroundService(
-        'P2P Room: $roomName',
-        mode == SignalingMode.nearby
-            ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
-            : 'Encrypted P2P session active',
+      unawaited(
+        _startForegroundService(
+          'P2P Room: $roomName',
+          mode == SignalingMode.nearby
+              ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
+              : 'Encrypted P2P session active',
+        ),
       );
     } finally {
       connecting = false;
@@ -947,6 +954,16 @@ class AppController extends ChangeNotifier {
       'type': 'file-decline',
       'transferId': offer.transferId,
     });
+    notifyListeners();
+  }
+
+  void cancelOutgoingFileOffer(FileTransferItem item) {
+    _pendingOutgoingFileOffers.remove('${item.peerId}:${item.transferId}');
+    webrtc.sendChatJson(item.peerId, {
+      'type': 'file-offer-cancel',
+      'transferId': item.transferId,
+    });
+    transfers.remove(item.id);
     notifyListeners();
   }
 
@@ -1564,8 +1581,13 @@ class AppController extends ChangeNotifier {
         break;
 
       case 'file-offer':
+        final tid = msg['transferId'] as String? ?? _uuid.v4();
+        final dup = incomingFileOffers.any(
+          (o) => o.peerId == peerId && o.transferId == tid,
+        );
+        if (dup) break;
         incomingFileOffers.add(PendingFileOffer(
-          transferId: msg['transferId'] as String? ?? _uuid.v4(),
+          transferId: tid,
           peerId: peerId,
           peerName: pName,
           thread: msg['scope'] == 'dm' ? peerId : 'room',

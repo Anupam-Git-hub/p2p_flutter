@@ -90,37 +90,67 @@ class _ChatTabState extends State<ChatTab> {
     }
     final typingNames = c.typingNamesForThread(c.activeChatThread);
 
+    final threadOffers = c.incomingFileOffers
+        .where((o) => o.thread == c.activeChatThread)
+        .toList();
+    final threadTransfers = c.transfers.values
+        .where((t) =>
+            t.thread == c.activeChatThread &&
+            (t.status == TransferStatus.pendingOffer ||
+                t.status == TransferStatus.transferring ||
+                t.status == TransferStatus.failed))
+        .toList();
+    final roomHasOffer = c.incomingFileOffers.any((o) => o.thread == 'room');
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primaryBg = isDark ? const Color(0xFFF4F5F7) : const Color(0xFF09090B);
+    final primaryFg = isDark ? const Color(0xFF09090B) : Colors.white;
+    final subtleText = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
+
     return Column(
       children: [
-        // Thread selector chips (Room + Direct DMs)
+        // Thread selector pills (Room + Direct DMs) with explicit light/dark contrast
         SizedBox(
-          height: 50,
+          height: 52,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             children: [
               Padding(
                 padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: const Text('Room Chat'),
+                child: _ThreadPill(
+                  label: 'Room Chat',
                   selected: c.activeChatThread == 'room',
-                  onSelected: (_) {
+                  isDark: isDark,
+                  hasAlert: roomHasOffer,
+                  onTap: () {
                     c.activeChatThread = 'room';
                     setState(() {});
                   },
                 ),
               ),
-              ...c.peers.values.map((p) => Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text('DM: ${p.name}'),
-                      selected: c.activeChatThread == p.id,
-                      onSelected: (_) {
-                        c.activeChatThread = p.id;
-                        setState(() {});
-                      },
-                    ),
-                  )),
+              ...c.peers.values.map((p) {
+                final peerHasOffer =
+                    c.incomingFileOffers.any((o) => o.thread == p.id);
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _ThreadPill(
+                    label: 'DM: ${p.name}',
+                    selected: c.activeChatThread == p.id,
+                    isDark: isDark,
+                    hasAlert: peerHasOffer,
+                    dotColor: p.isConnected
+                        ? AppTheme.accent
+                        : (isDark
+                            ? const Color(0xFFFBBF24)
+                            : const Color(0xFFB45309)),
+                    onTap: () {
+                      c.activeChatThread = p.id;
+                      setState(() {});
+                    },
+                  ),
+                );
+              }),
             ],
           ),
         ),
@@ -285,50 +315,303 @@ class _ChatTabState extends State<ChatTab> {
                 ),
         ),
 
-        if (typingNames.isNotEmpty)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Text(
-              '${typingNames.join(', ')} ${typingNames.length == 1 ? 'is' : 'are'} typing…',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    fontStyle: FontStyle.italic,
-                  ),
-            ),
-          ),
-
-        if (_showEmojis)
-          Container(
-            height: 50,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(color: Theme.of(context).dividerColor),
-              ),
-            ),
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: _emojis
-                  .map((e) => InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () {
-                          final txt = _inputCtrl.text + e;
-                          _inputCtrl.value = TextEditingValue(
-                            text: txt,
-                            selection:
-                                TextSelection.collapsed(offset: txt.length),
-                          );
-                          c.notifyTyping(true);
-                        },
-                        child: Padding(
+        // Incoming large file offers (>10 MB) & live/waiting transfers right in chat box
+        AnimatedSize(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          child: (threadOffers.isEmpty && threadTransfers.isEmpty)
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ...threadOffers.map(
+                        (offer) => Container(
+                          key: ValueKey('offer:${offer.peerId}:${offer.transferId}'),
+                          margin: const EdgeInsets.only(bottom: 8),
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 10),
-                          child: Text(e, style: const TextStyle(fontSize: 22)),
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF14171E)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: AppTheme.accent.withValues(alpha: 0.45),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(
+                                  alpha: isDark ? 0.25 : 0.05,
+                                ),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Icon(
+                                  Icons.download_rounded,
+                                  size: 18,
+                                  color: AppTheme.accent,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      offer.fileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: isDark
+                                            ? const Color(0xFFF4F5F7)
+                                            : const Color(0xFF09090B),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      '${offer.peerName} · ${AppTheme.formatBytes(offer.size)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: subtleText,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Direct stream · saves to device',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: subtleText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: subtleText,
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 6,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    c.declineIncomingFileOffer(offer),
+                                child: const Text('Decline'),
+                              ),
+                              const SizedBox(width: 4),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: primaryBg,
+                                  foregroundColor: primaryFg,
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 7,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    c.acceptIncomingFileOffer(offer),
+                                child: const Text('Accept'),
+                              ),
+                            ],
+                          ),
                         ),
-                      ))
-                  .toList(),
-            ),
-          ),
+                      ),
+                      ...threadTransfers.map((t) {
+                        final isPendingOut =
+                            t.status == TransferStatus.pendingOffer;
+                        final isFailed = t.status == TransferStatus.failed;
+                        return Container(
+                          key: ValueKey('tx:${t.id}'),
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF14171E)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: isFailed
+                                  ? AppTheme.danger.withValues(alpha: 0.45)
+                                  : Theme.of(context).dividerColor,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      isPendingOut
+                                          ? 'Waiting for ${t.peerName} to accept ${t.fileName}'
+                                          : t.fileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark
+                                            ? const Color(0xFFF4F5F7)
+                                            : const Color(0xFF09090B),
+                                      ),
+                                    ),
+                                  ),
+                                  if (isPendingOut ||
+                                      (t.status ==
+                                              TransferStatus.transferring &&
+                                          t.direction ==
+                                              TransferDirection.sending))
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: AppTheme.danger,
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        if (isPendingOut) {
+                                          c.cancelOutgoingFileOffer(t);
+                                        } else {
+                                          c.webrtc.cancelOutgoingTransfer(
+                                            t.peerId,
+                                            t.transferId,
+                                          );
+                                        }
+                                      },
+                                      child: const Text('Cancel'),
+                                    ),
+                                  if (isFailed)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () {
+                                        c.transfers.remove(t.id);
+                                        setState(() {});
+                                      },
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (!isPendingOut && !isFailed) ...[
+                                const SizedBox(height: 5),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(99),
+                                  child: LinearProgressIndicator(
+                                    value: t.progress,
+                                    minHeight: 4,
+                                    color: AppTheme.accent,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 4),
+                              Text(
+                                isPendingOut
+                                    ? '${AppTheme.formatBytes(t.totalBytes)} · No data sent yet'
+                                    : (isFailed
+                                        ? (t.errorMessage ?? 'Transfer failed')
+                                        : '${AppTheme.formatBytes(t.transferredBytes)} / ${AppTheme.formatBytes(t.totalBytes)}'
+                                            '${t.speedBps > 0 ? ' · ${AppTheme.formatBytes(t.speedBps.round())}/s' : ''}'
+                                            '${t.eta != null ? ' · ~${t.eta!.inSeconds}s' : ''}'),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isFailed
+                                      ? AppTheme.danger
+                                      : subtleText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+        ),
+
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          child: typingNames.isEmpty
+              ? const SizedBox.shrink()
+              : Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Text(
+                    '${typingNames.join(', ')} ${typingNames.length == 1 ? 'is' : 'are'} typing…',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontStyle: FontStyle.italic,
+                        ),
+                  ),
+                ),
+        ),
+
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: !_showEmojis
+              ? const SizedBox.shrink()
+              : Container(
+                  height: 50,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: Theme.of(context).dividerColor),
+                    ),
+                  ),
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: _emojis
+                        .map((e) => InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () {
+                                final txt = _inputCtrl.text + e;
+                                _inputCtrl.value = TextEditingValue(
+                                  text: txt,
+                                  selection: TextSelection.collapsed(
+                                      offset: txt.length),
+                                );
+                                c.notifyTyping(true);
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 10),
+                                child: Text(e,
+                                    style: const TextStyle(fontSize: 22)),
+                              ),
+                            ))
+                        .toList(),
+                  ),
+                ),
+        ),
 
         // Glassy Quick Composer Bar
         SafeArea(
@@ -370,14 +653,21 @@ class _ChatTabState extends State<ChatTab> {
                   Expanded(
                     child: TextField(
                       controller: _inputCtrl,
-                      decoration: const InputDecoration(
+                      style: TextStyle(
+                        color: isDark
+                            ? const Color(0xFFF4F5F7)
+                            : const Color(0xFF09090B),
+                        fontSize: 14,
+                      ),
+                      decoration: InputDecoration(
                         hintText: 'Message…',
+                        hintStyle: TextStyle(color: subtleText, fontSize: 14),
                         isDense: true,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         filled: false,
-                        contentPadding: EdgeInsets.symmetric(
+                        contentPadding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 10,
                         ),
@@ -391,12 +681,21 @@ class _ChatTabState extends State<ChatTab> {
                   ),
                   const SizedBox(width: 4),
                   IconButton.filled(
+                    style: IconButton.styleFrom(
+                      backgroundColor: primaryBg,
+                      foregroundColor: primaryFg,
+                    ),
                     onPressed: () {
                       c.sendChatMessage(_inputCtrl.text);
                       _inputCtrl.clear();
                       if (_showEmojis) setState(() => _showEmojis = false);
                     },
-                    icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                    icon: Icon(
+                      Icons.arrow_upward_rounded,
+                      size: 20,
+                      color: primaryFg,
+                    ),
+                    tooltip: 'Send',
                   ),
                 ],
               ),
@@ -404,6 +703,94 @@ class _ChatTabState extends State<ChatTab> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ThreadPill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final bool isDark;
+  final Color? dotColor;
+  final bool hasAlert;
+  final VoidCallback onTap;
+
+  const _ThreadPill({
+    required this.label,
+    required this.selected,
+    required this.isDark,
+    this.dotColor,
+    this.hasAlert = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = selected
+        ? (isDark ? const Color(0xFFF4F5F7) : const Color(0xFF09090B))
+        : (isDark ? AppTheme.inputDark : Colors.white);
+    final fg = selected
+        ? (isDark ? const Color(0xFF09090B) : Colors.white)
+        : (isDark ? const Color(0xFFF4F5F7) : const Color(0xFF09090B));
+    final border = hasAlert && !selected
+        ? AppTheme.accent
+        : (selected
+            ? bg
+            : (isDark
+                ? Colors.white.withValues(alpha: 0.12)
+                : const Color(0xFFD4D4D8)));
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border, width: hasAlert && !selected ? 1.4 : 1),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dotColor != null) ...[
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selected
+                        ? (isDark ? const Color(0xFF09090B) : AppTheme.accent)
+                        : dotColor,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+              if (hasAlert) ...[
+                const SizedBox(width: 6),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppTheme.accent,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

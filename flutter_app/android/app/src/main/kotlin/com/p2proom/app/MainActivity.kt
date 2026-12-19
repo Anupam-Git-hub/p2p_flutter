@@ -7,6 +7,9 @@ import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.security.MessageDigest
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.p2proom.app/native"
@@ -35,6 +38,37 @@ class MainActivity : FlutterActivity() {
                     val link = initialLink
                     initialLink = null
                     result.success(link)
+                }
+                "deriveRoomKeys" -> {
+                    val password = call.argument<String>("password")
+                    val salt = call.argument<ByteArray>("salt")
+                    val iterations = call.argument<Int>("iterations") ?: 100000
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                        password == null ||
+                        salt == null ||
+                        password.any { it.code > 127 }
+                    ) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                            val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 512)
+                            val derived = factory.generateSecret(spec).encoded
+                            val roomPreimage = derived.copyOfRange(0, 32)
+                            val aesKey = derived.copyOfRange(32, 64)
+                            val hashBytes = MessageDigest.getInstance("SHA-256").digest(roomPreimage)
+                            val hex = hashBytes.joinToString("") { "%02x".format(it) }
+                            val payload = hashMapOf<String, Any>(
+                                "roomHash" to hex,
+                                "aesKey" to aesKey
+                            )
+                            runOnUiThread { result.success(payload) }
+                        } catch (_: Throwable) {
+                            runOnUiThread { result.success(null) }
+                        }
+                    }.start()
                 }
                 "startForegroundService" -> {
                     val title = call.argument<String>("title") ?: "P2P Room Active"

@@ -18,6 +18,7 @@ class _RtcPeerSession {
   bool needsNegotiation = false;
   bool ignoreOffer = false;
   bool isSettingRemoteAnswerPending = false;
+  int iceRestartAttempts = 0;
   final List<RTCIceCandidate> pendingIce = [];
 
   _RtcPeerSession(this.peerId, this.pc);
@@ -88,6 +89,7 @@ class WebRtcService {
       {'urls': 'stun:stun.l.google.com:19302'},
       {'urls': 'stun:stun1.l.google.com:19302'},
       {'urls': 'stun:stun2.l.google.com:19302'},
+      {'urls': 'stun:stun.cloudflare.com:3478'},
     ],
     'iceCandidatePoolSize': 4,
     'iceTransportPolicy': 'all', // Dual-stack IPv4 + IPv6 direct candidates
@@ -179,11 +181,27 @@ class WebRtcService {
     }
 
     pc.onIceCandidate = (cand) {
-      if (cand.candidate == null) return;
+      final raw = cand.candidate;
+      if (raw == null || raw.isEmpty) return;
       onSendSignal?.call(peerId, {
         'type': 'candidate',
         'candidate': cand.toMap(),
       });
+    };
+
+    pc.onIceConnectionState = (state) {
+      if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        session.iceRestartAttempts = 0;
+        unawaited(inspectPeerRoute(peerId));
+      } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        // Only the deterministic initiator triggers auto ICE restart (max 2 tries)
+        final isInitiator = myPeerId.compareTo(peerId) > 0;
+        if (isInitiator && session.iceRestartAttempts < 2) {
+          session.iceRestartAttempts += 1;
+          unawaited(_negotiateWithPeer(session, iceRestart: true));
+        }
+      }
     };
 
     pc.onConnectionState = (state) {
@@ -191,7 +209,14 @@ class WebRtcService {
           state.name.replaceFirst('RTCPeerConnectionState', '').toLowerCase();
       onPeerConnectionState?.call(peerId, label);
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        session.iceRestartAttempts = 0;
         unawaited(inspectPeerRoute(peerId));
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        final isInitiator = myPeerId.compareTo(peerId) > 0;
+        if (isInitiator && session.iceRestartAttempts < 2) {
+          session.iceRestartAttempts += 1;
+          unawaited(_negotiateWithPeer(session, iceRestart: true));
+        }
       }
     };
 
@@ -524,20 +549,40 @@ class WebRtcService {
     }
   }
 
-  Future<void> _negotiateWithPeer(_RtcPeerSession session) async {
+  /// Manual retry for a peer whose WebRTC connection failed or stayed stuck.
+  Future<void> retryPeerConnection(String peerId) async {
+    final existing = _sessions[peerId];
+    if (existing == null) {
+      await ensurePeerConnection(peerId, initiator: true);
+      return;
+    }
+    existing.ignoreOffer = false;
+    existing.isSettingRemoteAnswerPending = false;
+    existing.iceRestartAttempts = 0;
+    await _negotiateWithPeer(existing, iceRestart: true);
+  }
+
+  Future<void> _negotiateWithPeer(
+    _RtcPeerSession session, {
+    bool iceRestart = false,
+  }) async {
     if (session.makingOffer) {
       session.needsNegotiation = true;
       return;
     }
     final state = session.pc.signalingState;
-    if (state != null && state != RTCSignalingState.RTCSignalingStateStable) {
+    if (!iceRestart &&
+        state != null &&
+        state != RTCSignalingState.RTCSignalingStateStable) {
       session.needsNegotiation = true;
       return;
     }
     session.needsNegotiation = false;
     try {
       session.makingOffer = true;
-      final offer = await session.pc.createOffer();
+      final offer = await session.pc.createOffer(
+        iceRestart ? {'iceRestart': true} : <String, dynamic>{},
+      );
       await session.pc.setLocalDescription(offer);
       final desc = await session.pc.getLocalDescription();
       final sdpText = desc?.sdp ?? offer.sdp;
@@ -605,32 +650,42 @@ class WebRtcService {
 
       session.isSettingRemoteAnswerPending = type == 'answer';
       try {
-        if (offerCollision &&
-            sigState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
-          await session.pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
-        }
-      } catch (_) {}
+        try {
+          if (offerCollision &&
+              sigState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+            await session.pc
+                .setLocalDescription(RTCSessionDescription('', 'rollback'));
+          }
+        } catch (_) {}
 
-      await session.pc.setRemoteDescription(desc);
-      session.isSettingRemoteAnswerPending = false;
+        await session.pc.setRemoteDescription(desc);
+      } catch (_) {
+        return;
+      } finally {
+        session.isSettingRemoteAnswerPending = false;
+      }
 
       if (type == 'offer') {
-        final answer = await session.pc.createAnswer();
-        await session.pc.setLocalDescription(answer);
-        final local = await session.pc.getLocalDescription();
-        final ansSdp = local?.sdp ?? answer.sdp;
-        if (ansSdp != null && ansSdp.isNotEmpty) {
-          final payload = {'type': 'answer', 'sdp': ansSdp};
-          if (isPeerDataOpen(peerId)) {
-            sendChatJson(peerId, {'type': 'rtc-signal', 'payload': payload});
-          } else {
-            await onSendSignal?.call(peerId, payload);
+        try {
+          final answer = await session.pc.createAnswer();
+          await session.pc.setLocalDescription(answer);
+          final local = await session.pc.getLocalDescription();
+          final ansSdp = local?.sdp ?? answer.sdp;
+          if (ansSdp != null && ansSdp.isNotEmpty) {
+            final payload = {'type': 'answer', 'sdp': ansSdp};
+            if (isPeerDataOpen(peerId)) {
+              sendChatJson(peerId, {'type': 'rtc-signal', 'payload': payload});
+            } else {
+              await onSendSignal?.call(peerId, payload);
+            }
           }
-        }
+        } catch (_) {}
       }
 
       for (final c in session.pendingIce) {
-        await session.pc.addCandidate(c);
+        try {
+          await session.pc.addCandidate(c);
+        } catch (_) {}
       }
       session.pendingIce.clear();
       if (session.needsNegotiation &&
@@ -641,8 +696,10 @@ class WebRtcService {
       if (session.ignoreOffer) return;
       final cmap = msg['candidate'];
       if (cmap is! Map<String, dynamic>) return;
+      final candStr = cmap['candidate'] as String?;
+      if (candStr == null || candStr.isEmpty) return;
       final cand = RTCIceCandidate(
-        cmap['candidate'] as String?,
+        candStr,
         cmap['sdpMid'] as String?,
         (cmap['sdpMLineIndex'] as num?)?.toInt(),
       );
@@ -650,7 +707,9 @@ class WebRtcService {
       if (remoteDesc == null) {
         session.pendingIce.add(cand);
       } else {
-        await session.pc.addCandidate(cand);
+        try {
+          await session.pc.addCandidate(cand);
+        } catch (_) {}
       }
     }
   }

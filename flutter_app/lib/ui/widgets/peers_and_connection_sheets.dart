@@ -472,6 +472,33 @@ class _ConnectedPeersSheet extends StatelessWidget {
                                 ),
                               ],
                             ),
+                            if (!p.isConnected) ...[
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    controller.webrtc
+                                        .retryPeerConnection(p.id);
+                                    controller.showToast(
+                                      'Retrying WebRTC with ${p.name}…',
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    size: 15,
+                                  ),
+                                  label: const Text('Retry WebRTC connection'),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       );

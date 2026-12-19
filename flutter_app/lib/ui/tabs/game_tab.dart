@@ -14,6 +14,8 @@ class GameTab extends StatelessWidget {
     final incomingInv = controller.incomingTttInvite;
     final outgoingInv = controller.outgoingTttInvite;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -107,32 +109,34 @@ class GameTab extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    ChoiceChip(
-                      label: const Text('vs Bot'),
+                    _GamePill(
+                      label: 'vs Bot',
                       selected: g.mode == TttMode.bot,
-                      onSelected: (_) =>
-                          controller.configureTtt(mode: TttMode.bot),
+                      isDark: isDark,
+                      onTap: () => controller.configureTtt(mode: TttMode.bot),
                     ),
-                    ChoiceChip(
-                      label: const Text('Pass & Play'),
+                    _GamePill(
+                      label: 'Pass & Play',
                       selected: g.mode == TttMode.local,
-                      onSelected: (_) =>
-                          controller.configureTtt(mode: TttMode.local),
+                      isDark: isDark,
+                      onTap: () => controller.configureTtt(mode: TttMode.local),
                     ),
-                    ChoiceChip(
-                      label: const Text('Classic'),
+                    _GamePill(
+                      label: 'Classic',
                       selected: g.variant == TttVariant.classic,
-                      onSelected: g.mode == TttMode.peer
+                      isDark: isDark,
+                      onTap: g.mode == TttMode.peer
                           ? null
-                          : (_) =>
-                              controller.configureTtt(variant: TttVariant.classic),
+                          : () => controller.configureTtt(
+                              variant: TttVariant.classic),
                     ),
-                    ChoiceChip(
-                      label: const Text('Infinity (Max 3)'),
+                    _GamePill(
+                      label: 'Infinity (Max 3)',
                       selected: g.variant == TttVariant.infinity,
-                      onSelected: g.mode == TttMode.peer
+                      isDark: isDark,
+                      onTap: g.mode == TttMode.peer
                           ? null
-                          : (_) => controller.configureTtt(
+                          : () => controller.configureTtt(
                               variant: TttVariant.infinity),
                     ),
                   ],
@@ -167,11 +171,12 @@ class GameTab extends StatelessWidget {
                     spacing: 8,
                     runSpacing: 6,
                     children: controller.peers.values
-                        .map((p) => ActionChip(
-                              avatar: const Icon(Icons.sports_esports, size: 16),
-                              label: Text('Challenge ${p.name}'),
-                              onPressed: () =>
-                                  controller.challengePeerTtt(p.id),
+                        .map((p) => _GamePill(
+                              label: 'Challenge ${p.name}',
+                              icon: Icons.sports_esports,
+                              selected: false,
+                              isDark: isDark,
+                              onTap: () => controller.challengePeerTtt(p.id),
                             ))
                         .toList(),
                   ),
@@ -314,6 +319,75 @@ class _ScoreChip extends StatelessWidget {
           fontSize: 13,
           fontWeight: FontWeight.w700,
           fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
+class _GamePill extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final bool isDark;
+  final IconData? icon;
+  final VoidCallback? onTap;
+
+  const _GamePill({
+    required this.label,
+    required this.selected,
+    required this.isDark,
+    this.icon,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = onTap == null;
+    final bg = selected
+        ? (isDark ? const Color(0xFFF4F5F7) : const Color(0xFF09090B))
+        : (disabled
+            ? (isDark ? const Color(0xFF181B22) : const Color(0xFFF4F4F5))
+            : (isDark ? const Color(0xFF15181E) : Colors.white));
+    final fg = selected
+        ? (isDark ? const Color(0xFF09090B) : Colors.white)
+        : (disabled
+            ? (isDark ? const Color(0xFF71717A) : const Color(0xFF71717A))
+            : (isDark ? const Color(0xFFF4F5F7) : const Color(0xFF09090B)));
+    final border = selected
+        ? bg
+        : (isDark
+            ? Colors.white.withValues(alpha: 0.12)
+            : const Color(0xFFD4D4D8));
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 15, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
