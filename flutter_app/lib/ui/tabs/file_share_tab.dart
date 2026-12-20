@@ -70,8 +70,9 @@ class _FileShareTabState extends State<FileShareTab> {
         TransferStatus.pendingOffer => 'Waiting for accept',
         TransferStatus.transferring => 'Transferring',
         TransferStatus.completed => 'Completed',
-        TransferStatus.failed => 'Failed',
+        TransferStatus.declined => 'Declined',
         TransferStatus.cancelled => 'Cancelled',
+        TransferStatus.failed => 'Failed',
       };
 
   IconData _iconForFile(String name, String mime) {
