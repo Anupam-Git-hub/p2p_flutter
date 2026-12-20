@@ -3,11 +3,14 @@ package com.p2proom.app
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -70,14 +73,15 @@ class MainActivity : FlutterActivity() {
                         }
                     }.start()
                 }
+                "getAndroidSdkInt" -> {
+                    result.success(Build.VERSION.SDK_INT)
+                }
                 "startForegroundService" -> {
                     val title = call.argument<String>("title") ?: "P2P Room Active"
                     val body = call.argument<String>("body") ?: "Encrypted P2P session running"
-                    val mediaProjection = call.argument<Boolean>("mediaProjection") ?: false
                     val intent = Intent(this, P2pForegroundService::class.java).apply {
                         putExtra("title", title)
                         putExtra("body", body)
-                        putExtra("mediaProjection", mediaProjection)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -89,15 +93,91 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Throwable) {
                         result.success(false)
                     }
+                }
+                "startScreenShareService" -> {
+                    val title = call.argument<String>("title") ?: "Sharing screen · P2P Room"
+                    val body = call.argument<String>("body")
+                        ?: "Screen share active in your encrypted P2P call"
+                    if (ScreenShareService.isRunning) {
+                        result.success(hashMapOf<String, Any?>("ok" to true, "error" to null))
+                        return@setMethodCallHandler
+                    }
+                    val token = ScreenShareService.nextToken()
+                    val replied = AtomicBoolean(false)
+                    val handler = Handler(Looper.getMainLooper())
+                    lateinit var timeoutRunnable: Runnable
+                    val finish: (Boolean, String?) -> Unit = { ok, error ->
+                        if (replied.compareAndSet(false, true)) {
+                            handler.removeCallbacks(timeoutRunnable)
+                            ScreenShareService.clearPending(token)
+                            runOnUiThread {
+                                result.success(hashMapOf<String, Any?>("ok" to ok, "error" to error))
+                            }
+                        }
+                    }
+                    timeoutRunnable = Runnable {
+                        finish(false, "Timed out starting screen share service")
+                    }
+                    ScreenShareService.registerPending(token, finish)
+                    handler.postDelayed(timeoutRunnable, 3000)
+
+                    val intent = Intent(this, ScreenShareService::class.java).apply {
+                        putExtra(ScreenShareService.EXTRA_TOKEN, token)
+                        putExtra("title", title)
+                        putExtra("body", body)
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                    } catch (t: Throwable) {
+                        finish(false, "${t.javaClass.simpleName}: ${t.message ?: "failed"}")
+                    }
+                }
+                "stopScreenShareService" -> {
+                    try {
+                        stopService(Intent(this, ScreenShareService::class.java))
+                    } catch (_: Throwable) {
+                    }
+                    result.success(true)
                 }
                 "setMediaProjectionForeground" -> {
                     val active = call.argument<Boolean>("active") ?: false
-                    val title = call.argument<String>("title") ?: "P2P Room Active"
-                    val body = call.argument<String>("body") ?: "Encrypted P2P session running"
-                    val intent = Intent(this, P2pForegroundService::class.java).apply {
+                    if (!active) {
+                        try {
+                            stopService(Intent(this, ScreenShareService::class.java))
+                        } catch (_: Throwable) {
+                        }
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    val title = call.argument<String>("title") ?: "Sharing screen · P2P Room"
+                    val body = call.argument<String>("body")
+                        ?: "Screen share active in your encrypted P2P call"
+                    if (ScreenShareService.isRunning) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    val token = ScreenShareService.nextToken()
+                    val replied = AtomicBoolean(false)
+                    val handler = Handler(Looper.getMainLooper())
+                    lateinit var timeoutRunnable: Runnable
+                    val finish: (Boolean, String?) -> Unit = { ok, _ ->
+                        if (replied.compareAndSet(false, true)) {
+                            handler.removeCallbacks(timeoutRunnable)
+                            ScreenShareService.clearPending(token)
+                            runOnUiThread { result.success(ok) }
+                        }
+                    }
+                    timeoutRunnable = Runnable { finish(false, null) }
+                    ScreenShareService.registerPending(token, finish)
+                    handler.postDelayed(timeoutRunnable, 3000)
+                    val intent = Intent(this, ScreenShareService::class.java).apply {
+                        putExtra(ScreenShareService.EXTRA_TOKEN, token)
                         putExtra("title", title)
                         putExtra("body", body)
-                        putExtra("mediaProjection", active)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -105,21 +185,31 @@ class MainActivity : FlutterActivity() {
                         } else {
                             startService(intent)
                         }
-                        result.success(true)
                     } catch (_: Throwable) {
-                        result.success(false)
+                        finish(false, null)
                     }
                 }
                 "stopForegroundService" -> {
-                    stopService(Intent(this, P2pForegroundService::class.java))
+                    try {
+                        stopService(Intent(this, ScreenShareService::class.java))
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        stopService(Intent(this, P2pForegroundService::class.java))
+                    } catch (_: Throwable) {
+                    }
                     result.success(true)
                 }
                 "enterPip" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val params = PictureInPictureParams.Builder()
-                            .setAspectRatio(Rational(16, 9))
-                            .build()
-                        result.success(enterPictureInPictureMode(params))
+                        try {
+                            val params = PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9))
+                                .build()
+                            result.success(enterPictureInPictureMode(params))
+                        } catch (_: Throwable) {
+                            result.success(false)
+                        }
                     } else {
                         result.success(false)
                     }

@@ -27,7 +27,6 @@ class P2pForegroundService : Service() {
             createChannel()
             val title = intent?.getStringExtra("title") ?: "P2P Room Active"
             val body = intent?.getStringExtra("body") ?: "Connected for chat, calls & file transfer"
-            val wantsMediaProjection = intent?.getBooleanExtra("mediaProjection", false) ?: false
 
             val launchIntent = Intent(this, MainActivity::class.java).apply {
                 this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -40,10 +39,8 @@ class P2pForegroundService : Service() {
             )
 
             val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(if (wantsMediaProjection) "Sharing screen · P2P Room" else title)
-                .setContentText(
-                    if (wantsMediaProjection) "Screen share active in your encrypted P2P call" else body
-                )
+                .setContentTitle(title)
+                .setContentText(body)
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -68,27 +65,15 @@ class P2pForegroundService : Service() {
                         baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                     }
                 }
-                if (wantsMediaProjection) {
-                    try {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                        )
-                    } catch (_: Throwable) {
-                        // Fallback if OEM/OS rejects combining or promoting FGS types
-                        try {
-                            startForeground(
-                                NOTIFICATION_ID,
-                                notification,
-                                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                            )
-                        } catch (_: Throwable) {
-                            startForeground(NOTIFICATION_ID, notification, baseType)
-                        }
-                    }
-                } else {
+                try {
                     startForeground(NOTIFICATION_ID, notification, baseType)
+                } catch (_: Throwable) {
+                    // Fallback to dataSync if an OEM rejects combined optional types
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
                 }
             } else {
                 startForeground(NOTIFICATION_ID, notification)

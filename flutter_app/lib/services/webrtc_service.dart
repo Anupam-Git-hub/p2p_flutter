@@ -106,6 +106,8 @@ class WebRtcService {
   bool micMuted = false;
   bool camMuted = false;
   bool isScreenSharing = false;
+  bool _screenShareInFlight = false;
+  String? lastScreenShareError;
 
   int _nextStreamId = 1;
   final Map<String, Completer<int?>> _pendingBinReady = {};
@@ -125,6 +127,7 @@ class WebRtcService {
   void Function(String peerId, String? ipFamily, String? candidateType)? onPeerRouteInfo;
   void Function(String peerId, Map<String, dynamic> json)? onChatChannelJson;
   void Function(String peerId, MediaStream? stream)? onRemoteStreamChanged;
+  void Function()? onLocalMediaChanged;
   void Function()? onScreenShareEnded;
   void Function(
     String transferId,
@@ -282,7 +285,7 @@ class WebRtcService {
     if (_dcPingTimer != null) return;
     _dcPingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       final now = DateTime.now().millisecondsSinceEpoch;
-      for (final s in _sessions.values) {
+      for (final s in _sessions.values.toList()) {
         if (s.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen) {
           sendChatJson(s.peerId, {'type': 'ping', 't': now});
           unawaited(inspectPeerRoute(s.peerId));
@@ -845,6 +848,11 @@ class WebRtcService {
     VideoQualityPreset quality = VideoQualityPreset.auto,
   }) async {
     final existingVideo = localStream?.getVideoTracks() ?? const [];
+    if (isScreenSharing) {
+      // Keep camera hardware paused while sharing screen; apply preference on stop.
+      camMuted = !camMuted;
+      return !camMuted && existingVideo.isNotEmpty;
+    }
     if (existingVideo.isNotEmpty) {
       camMuted = !camMuted;
       for (final t in existingVideo) {
@@ -865,7 +873,12 @@ class WebRtcService {
         },
       });
       final newVideoTracks = camStream.getVideoTracks();
-      if (newVideoTracks.isEmpty) return false;
+      if (newVideoTracks.isEmpty) {
+        try {
+          await camStream.dispose();
+        } catch (_) {}
+        return false;
+      }
       final track = newVideoTracks.first;
       if (localStream != null) {
         await localStream!.addTrack(track);
@@ -873,12 +886,10 @@ class WebRtcService {
         localStream = camStream;
       }
       camMuted = false;
-      for (final s in _sessions.values) {
-        final senders = await s.pc.getSenders();
-        final existing =
-            senders.where((sd) => sd.track?.kind == 'video').toList();
-        if (existing.isNotEmpty) {
-          await existing.first.replaceTrack(track);
+      for (final s in _sessions.values.toList()) {
+        final existing = await _findVideoSender(s.pc);
+        if (existing != null) {
+          await existing.replaceTrack(track);
         } else {
           await s.pc.addTrack(track, localStream!);
         }
@@ -915,26 +926,48 @@ class WebRtcService {
   }
 
   Future<bool> toggleScreenShare({
-    Future<void> Function()? onPermissionGrantedBeforeCapture,
+    Future<bool> Function()? onPermissionGrantedBeforeCapture,
     Future<void> Function()? onCaptureStopped,
   }) async {
-    if (isScreenSharing) {
-      await _stopScreenShareInternal(onCaptureStopped: onCaptureStopped);
-      return false;
-    }
-
+    if (_screenShareInFlight) return isScreenSharing;
+    _screenShareInFlight = true;
+    lastScreenShareError = null;
     try {
-      // Android 14+ (API 34+) strictly requires requesting MediaProjection consent
-      // BEFORE starting or promoting a foreground service of type mediaProjection.
+      if (isScreenSharing) {
+        await _stopScreenShareInternal(
+          onCaptureStopped: onCaptureStopped,
+          notifyEnded: false,
+        );
+        return false;
+      }
+
+      // 1. Request MediaProjection consent BEFORE starting/promoting a mediaProjection FGS.
+      //    Required on Android 14+ and safe on Android 12+.
       if (Platform.isAndroid) {
         final granted = await Helper.requestCapturePermission();
         if (!granted) {
+          lastScreenShareError = 'Screen capture permission was denied.';
           return false;
         }
+        // 2. Start the dedicated isolated ScreenShareService and WAIT until Android
+        //    confirms startForeground(..., MEDIA_PROJECTION) succeeded before calling
+        //    getDisplayMedia(). Never proceed if the FGS failed to start.
         if (onPermissionGrantedBeforeCapture != null) {
-          await onPermissionGrantedBeforeCapture();
-          await Future.delayed(const Duration(milliseconds: 120));
+          final fgsOk = await onPermissionGrantedBeforeCapture();
+          if (!fgsOk) {
+            lastScreenShareError ??=
+                'Could not start the Android screen-sharing service.';
+            return false;
+          }
+          await Future.delayed(const Duration(milliseconds: 80));
         }
+      }
+
+      // 3. Pause active camera tracks while sharing screen to prevent dual hardware
+      //    video encoder contention on MediaTek/budget Android 12 devices (e.g. Moto G31).
+      final camTracks = localStream?.getVideoTracks() ?? const <MediaStreamTrack>[];
+      for (final t in camTracks) {
+        t.enabled = false;
       }
 
       final stream = await navigator.mediaDevices.getDisplayMedia({
@@ -943,10 +976,14 @@ class WebRtcService {
       });
       final videoTracks = stream.getVideoTracks();
       if (videoTracks.isEmpty) {
+        for (final t in camTracks) {
+          t.enabled = !camMuted;
+        }
         try {
           await stream.dispose();
         } catch (_) {}
         if (onCaptureStopped != null) await onCaptureStopped();
+        lastScreenShareError = 'No screen video track was returned by the device.';
         return false;
       }
 
@@ -956,37 +993,62 @@ class WebRtcService {
       // Sync app state if the user taps "Stop sharing" in Android's system notification bar
       videoTracks.first.onEnded = () {
         if (!isScreenSharing) return;
-        unawaited(() async {
-          await _stopScreenShareInternal(onCaptureStopped: onCaptureStopped);
-          onScreenShareEnded?.call();
-        }());
+        unawaited(_stopScreenShareInternal(
+          onCaptureStopped: onCaptureStopped,
+          notifyEnded: true,
+        ));
       };
 
-      for (final s in _sessions.values) {
-        await _replaceVideoTrackOnPeer(s, videoTracks.first, stream);
+      for (final s in _sessions.values.toList()) {
+        try {
+          await _replaceVideoTrackOnPeer(s, videoTracks.first, stream);
+        } catch (_) {}
       }
       return true;
-    } catch (_) {
+    } catch (e) {
       isScreenSharing = false;
-      try {
-        await screenStream?.dispose();
-      } catch (_) {}
+      lastScreenShareError ??= e.toString();
+      final camTracks = localStream?.getVideoTracks() ?? const <MediaStreamTrack>[];
+      for (final t in camTracks) {
+        t.enabled = !camMuted;
+      }
+      final oldScreen = screenStream;
       screenStream = null;
+      if (oldScreen != null) {
+        for (final t in oldScreen.getTracks()) {
+          try {
+            await t.stop();
+          } catch (_) {}
+        }
+        try {
+          await oldScreen.dispose();
+        } catch (_) {}
+      }
       if (onCaptureStopped != null) {
         try {
           await onCaptureStopped();
         } catch (_) {}
       }
       return false;
+    } finally {
+      _screenShareInFlight = false;
     }
   }
 
   Future<void> _stopScreenShareInternal({
     Future<void> Function()? onCaptureStopped,
+    required bool notifyEnded,
   }) async {
     isScreenSharing = false;
     final oldScreen = screenStream;
     screenStream = null;
+
+    // Detach listeners before disposal so onEnded cannot re-enter cleanup.
+    if (oldScreen != null) {
+      for (final t in oldScreen.getVideoTracks()) {
+        t.onEnded = null;
+      }
+    }
 
     // Restore camera video track if present (preserving camMuted), or clear video sender
     // for voice-only calls so remote peers never freeze on a disposed screen frame.
@@ -996,13 +1058,11 @@ class WebRtcService {
       restoreTrack.enabled = !camMuted;
     }
 
-    for (final s in _sessions.values) {
+    for (final s in _sessions.values.toList()) {
       try {
-        final senders = await s.pc.getSenders();
-        final videoSenders =
-            senders.where((sd) => sd.track?.kind == 'video').toList();
-        if (videoSenders.isNotEmpty) {
-          await videoSenders.first.replaceTrack(camMuted ? null : restoreTrack);
+        final sender = await _findVideoSender(s.pc);
+        if (sender != null) {
+          await sender.replaceTrack(camMuted ? null : restoreTrack);
         } else if (restoreTrack != null && localStream != null && !camMuted) {
           await s.pc.addTrack(restoreTrack, localStream!);
         }
@@ -1010,15 +1070,45 @@ class WebRtcService {
       } catch (_) {}
     }
 
-    try {
-      await oldScreen?.dispose();
-    } catch (_) {}
-
     if (onCaptureStopped != null) {
       try {
         await onCaptureStopped();
       } catch (_) {}
     }
+
+    // Notify UI first so RTCVideoView detaches oldScreen before native surface disposal.
+    if (notifyEnded) {
+      onScreenShareEnded?.call();
+    } else {
+      onLocalMediaChanged?.call();
+    }
+    if (oldScreen != null) {
+      await Future.delayed(const Duration(milliseconds: 60));
+      for (final t in oldScreen.getTracks()) {
+        try {
+          await t.stop();
+        } catch (_) {}
+      }
+      try {
+        await oldScreen.dispose();
+      } catch (_) {}
+    }
+  }
+
+  Future<RTCRtpSender?> _findVideoSender(RTCPeerConnection pc) async {
+    final senders = await pc.getSenders();
+    for (final s in senders) {
+      if (s.track?.kind == 'video') return s;
+    }
+    try {
+      final transceivers = await pc.getTransceivers();
+      for (final t in transceivers) {
+        if (t.mediaType == RTCRtpMediaType.RTCRtpMediaTypeVideo) {
+          return t.sender;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _replaceVideoTrackOnPeer(
@@ -1026,11 +1116,9 @@ class WebRtcService {
     MediaStreamTrack videoTrack,
     MediaStream stream,
   ) async {
-    final senders = await session.pc.getSenders();
-    final existingVideo =
-        senders.where((s) => s.track?.kind == 'video').toList();
-    if (existingVideo.isNotEmpty) {
-      await existingVideo.first.replaceTrack(videoTrack);
+    final existingVideo = await _findVideoSender(session.pc);
+    if (existingVideo != null) {
+      await existingVideo.replaceTrack(videoTrack);
     } else {
       await session.pc.addTrack(videoTrack, stream);
     }
@@ -1076,7 +1164,7 @@ class WebRtcService {
   Future<void> stopLocalMedia() async {
     isScreenSharing = false;
     // Clear sender tracks so remote web/app peers don't stay stuck on a frozen frame
-    for (final session in _sessions.values) {
+    for (final session in _sessions.values.toList()) {
       try {
         final senders = await session.pc.getSenders();
         for (final sender in senders) {
@@ -1086,14 +1174,37 @@ class WebRtcService {
         }
       } catch (_) {}
     }
-    try {
-      await screenStream?.dispose();
-    } catch (_) {}
+    final oldScreen = screenStream;
     screenStream = null;
-    try {
-      await localStream?.dispose();
-    } catch (_) {}
+    final oldLocal = localStream;
     localStream = null;
+    if (oldScreen != null || oldLocal != null) {
+      onLocalMediaChanged?.call();
+      await Future.delayed(const Duration(milliseconds: 40));
+    }
+    if (oldScreen != null) {
+      for (final t in oldScreen.getVideoTracks()) {
+        t.onEnded = null;
+      }
+      for (final t in oldScreen.getTracks()) {
+        try {
+          await t.stop();
+        } catch (_) {}
+      }
+      try {
+        await oldScreen.dispose();
+      } catch (_) {}
+    }
+    if (oldLocal != null) {
+      for (final t in oldLocal.getTracks()) {
+        try {
+          await t.stop();
+        } catch (_) {}
+      }
+      try {
+        await oldLocal.dispose();
+      } catch (_) {}
+    }
     micMuted = false;
     camMuted = false;
   }
@@ -1117,7 +1228,13 @@ class WebRtcService {
     final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
     if (!await saveDir.exists()) await saveDir.create(recursive: true);
 
-    final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final rawSafe = fileName
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll(RegExp(r'^\.+'), '');
+    final safeBase = rawSafe.isEmpty ? 'file' : rawSafe;
+    final safeName = safeBase.length > 120
+        ? safeBase.substring(safeBase.length - 120)
+        : safeBase;
     final targetFile = File(
       p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$safeName'),
     );
@@ -1149,17 +1266,45 @@ class WebRtcService {
     if (state == null || state.aborted) return;
 
     final payload = data.sublist(4);
-    if (payload.isEmpty) {
-      // EOF reached
+    try {
+      if (payload.isEmpty) {
+        // EOF reached
+        _incomingByStreamKey.remove('$peerId:$streamId');
+        _incomingByTransferKey.remove('$peerId:${state.transferId}');
+        await state.sink.flush();
+        await state.sink.close();
+        sendChatJson(peerId, {
+          'type': 'file-done',
+          'transferId': state.transferId,
+          'mode': 'direct',
+        });
+        onTransferProgress?.call(
+          state.transferId,
+          peerId,
+          state.fileName,
+          state.mimeType,
+          state.thread,
+          state.receivedBytes,
+          state.totalBytes,
+          0,
+          true,
+          true,
+          state.targetFile.path,
+          null,
+        );
+        return;
+      }
+
+      state.sink.add(payload);
+      state.receivedBytes += payload.length;
+      state.unackedBytes += payload.length;
+    } catch (e) {
+      state.aborted = true;
       _incomingByStreamKey.remove('$peerId:$streamId');
       _incomingByTransferKey.remove('$peerId:${state.transferId}');
-      await state.sink.flush();
-      await state.sink.close();
-      sendChatJson(peerId, {
-        'type': 'file-done',
-        'transferId': state.transferId,
-        'mode': 'direct',
-      });
+      try {
+        await state.sink.close();
+      } catch (_) {}
       onTransferProgress?.call(
         state.transferId,
         peerId,
@@ -1170,16 +1315,12 @@ class WebRtcService {
         state.totalBytes,
         0,
         true,
-        true,
-        state.targetFile.path,
+        false,
         null,
+        'Storage error: $e',
       );
       return;
     }
-
-    state.sink.add(payload);
-    state.receivedBytes += payload.length;
-    state.unackedBytes += payload.length;
 
     if (state.unackedBytes >= ackStepBytes) {
       final ack = state.unackedBytes;

@@ -102,7 +102,13 @@
             android:name=".P2pForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync|microphone|camera|mediaProjection|location|connectedDevice" />
+            android:foregroundServiceType="dataSync|microphone|camera|location|connectedDevice" />
+
+        <service
+            android:name=".ScreenShareService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <meta-data
             android:name="flutterEmbedding"

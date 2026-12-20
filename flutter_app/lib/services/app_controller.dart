@@ -63,6 +63,8 @@ class AppController extends ChangeNotifier {
   // Call state
   bool inCall = false;
   bool callWithVideo = false;
+  bool screenShareBusy = false;
+  int? _androidSdkInt;
   DateTime? callStartedAt;
   IncomingCallInvite? incomingCall;
   Timer? _callRingTimer;
@@ -323,6 +325,10 @@ class AppController extends ChangeNotifier {
     };
 
     webrtc.onRemoteStreamChanged = (peerId, stream) {
+      notifyListeners();
+    };
+
+    webrtc.onLocalMediaChanged = () {
       notifyListeners();
     };
 
@@ -690,16 +696,46 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _setMediaProjectionForeground(bool active) async {
+  Future<int> _getAndroidSdkInt() async {
+    if (!Platform.isAndroid) return 0;
+    if (_androidSdkInt != null) return _androidSdkInt!;
     try {
-      await _nativeChannel.invokeMethod('setMediaProjectionForeground', {
-        'active': active,
-        'title': 'P2P Room: $roomName',
-        'body': signalingMode == SignalingMode.nearby
-            ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
-            : 'Encrypted P2P session active',
+      final sdk = await _nativeChannel.invokeMethod<int>('getAndroidSdkInt');
+      _androidSdkInt = sdk ?? 0;
+    } catch (_) {
+      _androidSdkInt = 0;
+    }
+    return _androidSdkInt!;
+  }
+
+  Future<bool> _setMediaProjectionForeground(bool active) async {
+    if (!Platform.isAndroid) return true;
+    try {
+      if (!active) {
+        await _nativeChannel.invokeMethod('stopScreenShareService');
+        return true;
+      }
+      final raw = await _nativeChannel.invokeMethod('startScreenShareService', {
+        'title': 'Sharing screen · P2P Room',
+        'body': 'Screen share active in room $roomName',
       });
-    } catch (_) {}
+      if (raw is Map) {
+        final ok = raw['ok'] == true;
+        if (!ok) {
+          final err = raw['error']?.toString();
+          if (err != null && err.isNotEmpty) {
+            webrtc.lastScreenShareError = err;
+          }
+        }
+        return ok;
+      }
+      return raw == true;
+    } catch (e) {
+      if (active) {
+        webrtc.lastScreenShareError = e.toString();
+      }
+      return !active;
+    }
   }
 
   Future<bool> enterAndroidPip() async {
@@ -835,13 +871,21 @@ class AppController extends ChangeNotifier {
       showToast('Microphone permission required for voice notes.');
       return;
     }
-    final dir = await getTemporaryDirectory();
-    _recordingPath =
-        p.join(dir.path, 'vn_${DateTime.now().millisecondsSinceEpoch}.m4a');
-    await _recorder.start(const RecordConfig(), path: _recordingPath!);
-    _recordingStartedAt = DateTime.now();
-    isRecordingVoice = true;
-    notifyListeners();
+    try {
+      final dir = await getTemporaryDirectory();
+      _recordingPath =
+          p.join(dir.path, 'vn_${DateTime.now().millisecondsSinceEpoch}.m4a');
+      await _recorder.start(const RecordConfig(), path: _recordingPath!);
+      _recordingStartedAt = DateTime.now();
+      isRecordingVoice = true;
+      notifyListeners();
+    } catch (_) {
+      isRecordingVoice = false;
+      _recordingStartedAt = null;
+      _recordingPath = null;
+      showToast('Could not start voice note (microphone may be busy).');
+      notifyListeners();
+    }
   }
 
   // =========================================================================
@@ -1145,25 +1189,43 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleScreenShare() async {
-    final wasSharing = webrtc.isScreenSharing;
-    if (!wasSharing && Platform.isAndroid) {
-      // Request notification permission so Android 13+/14+ can display the projection notification.
-      try {
-        await Permission.notification.request();
-      } catch (_) {}
-    }
-    final active = await webrtc.toggleScreenShare(
-      onPermissionGrantedBeforeCapture: () => _setMediaProjectionForeground(true),
-      onCaptureStopped: () => _setMediaProjectionForeground(false),
-    );
-    if (!wasSharing && !active) {
-      showToast('Screen sharing was cancelled or unavailable on this device.');
-    }
-    webrtc.broadcastChatJson({
-      'type': 'media-state',
-      ..._localMediaStatePayload(),
-    });
+    if (screenShareBusy) return;
+    screenShareBusy = true;
     notifyListeners();
+    try {
+      final wasSharing = webrtc.isScreenSharing;
+      if (!wasSharing && Platform.isAndroid) {
+        // Request POST_NOTIFICATIONS only on Android 13+ (API 33+).
+        // Skipping on Android 12 avoids unnecessary activity pause/resume before capture.
+        final sdk = await _getAndroidSdkInt();
+        if (sdk >= 33) {
+          try {
+            await Permission.notification.request();
+          } catch (_) {}
+        }
+      }
+      final active = await webrtc.toggleScreenShare(
+        onPermissionGrantedBeforeCapture: () => _setMediaProjectionForeground(true),
+        onCaptureStopped: () async {
+          await _setMediaProjectionForeground(false);
+        },
+      );
+      if (!wasSharing && !active) {
+        final detail = (webrtc.lastScreenShareError ?? '').trim();
+        showToast(
+          detail.isNotEmpty
+              ? 'Screen share failed: $detail'
+              : 'Screen sharing was cancelled or unavailable on this device.',
+        );
+      }
+      webrtc.broadcastChatJson({
+        'type': 'media-state',
+        ..._localMediaStatePayload(),
+      });
+    } finally {
+      screenShareBusy = false;
+      notifyListeners();
+    }
   }
 
   Future<void> setQuality(VideoQualityPreset q) async {

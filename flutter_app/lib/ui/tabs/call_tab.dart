@@ -89,7 +89,12 @@ class _CallTabState extends State<CallTab> {
         ? widget.controller.webrtc.screenStream
         : widget.controller.webrtc.localStream;
     if (_localInitialized && _localRenderer.srcObject != activeLocal) {
-      _localRenderer.srcObject = activeLocal;
+      try {
+        if (_localRenderer.srcObject != null) {
+          _localRenderer.srcObject = null;
+        }
+        _localRenderer.srcObject = activeLocal;
+      } catch (_) {}
       changed = true;
     }
 
@@ -1124,14 +1129,26 @@ class _CallTabState extends State<CallTab> {
                               foregroundColor: Colors.white,
                             )
                           : null,
-                      onPressed: () =>
-                          c.toggleScreenShare().then((_) => _syncStreams()),
-                      icon: Icon(
-                        c.webrtc.isScreenSharing
-                            ? Icons.stop_screen_share_rounded
-                            : Icons.screen_share_rounded,
-                        color: c.webrtc.isScreenSharing ? Colors.white : null,
-                      ),
+                      onPressed: c.screenShareBusy
+                          ? null
+                          : () => c.toggleScreenShare().then((_) => _syncStreams()),
+                      icon: c.screenShareBusy
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: c.webrtc.isScreenSharing
+                                    ? Colors.white
+                                    : null,
+                              ),
+                            )
+                          : Icon(
+                              c.webrtc.isScreenSharing
+                                  ? Icons.stop_screen_share_rounded
+                                  : Icons.screen_share_rounded,
+                              color: c.webrtc.isScreenSharing ? Colors.white : null,
+                            ),
                       tooltip: c.webrtc.isScreenSharing
                           ? 'Stop sharing'
                           : 'Share screen',
