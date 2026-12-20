@@ -35,6 +35,7 @@ class _OutgoingStreamState {
   int sentBytes = 0;
   int ackedBytes = 0;
   bool aborted = false;
+  String? cancelReason;
   Completer<void>? ackCompleter;
   Completer<bool>? doneCompleter;
 
@@ -462,6 +463,7 @@ class WebRtcService {
       final out = _outgoingTransfers['$peerId:$tid'];
       if (out != null) {
         out.aborted = true;
+        out.cancelReason = msg['reason'] as String? ?? 'Cancelled';
         final ackC = out.ackCompleter;
         out.ackCompleter = null;
         if (ackC != null && !ackC.isCompleted) ackC.complete();
@@ -1518,7 +1520,23 @@ class WebRtcService {
         }
       }
 
-      if (state.aborted) return false;
+      if (state.aborted) {
+        onTransferProgress?.call(
+          transferId,
+          peerId,
+          fileName,
+          mimeType,
+          scope == 'dm' ? peerId : 'room',
+          state.sentBytes,
+          totalBytes,
+          0,
+          false,
+          false,
+          filePath,
+          state.cancelReason ?? 'Transfer cancelled',
+        );
+        return false;
+      }
 
       // Send 0-byte EOF marker: just the 4-byte streamId
       fileDc.send(RTCDataChannelMessage.fromBinary(headerBytes));
@@ -1567,6 +1585,7 @@ class WebRtcService {
     final out = _outgoingTransfers['$peerId:$transferId'];
     if (out != null) {
       out.aborted = true;
+      out.cancelReason = 'Cancelled by sender';
       final ackC = out.ackCompleter;
       out.ackCompleter = null;
       if (ackC != null && !ackC.isCompleted) ackC.complete();
@@ -1578,6 +1597,19 @@ class WebRtcService {
       'transferId': transferId,
       'role': 'sender',
       'reason': 'Cancelled by sender',
+    });
+  }
+
+  Future<void> cancelIncomingTransfer(String peerId, String transferId) async {
+    final inc = _incomingByTransferKey.remove('$peerId:$transferId');
+    if (inc != null) {
+      await _abortIncoming(inc, 'Cancelled by receiver');
+    }
+    sendChatJson(peerId, {
+      'type': 'file-cancel',
+      'transferId': transferId,
+      'role': 'receiver',
+      'reason': 'Cancelled by receiver',
     });
   }
 

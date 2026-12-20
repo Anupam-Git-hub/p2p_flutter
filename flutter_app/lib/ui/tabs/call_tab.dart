@@ -367,9 +367,16 @@ class _CallTabState extends State<CallTab> {
                         height: isCompact ? 42 : 68,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: AppTheme.accent.withValues(alpha: 0.18),
+                          color: (isLocal
+                                  ? AppTheme.accent
+                                  : AppTheme.peerColor(id, isDark: true))
+                              .withValues(alpha: 0.22),
                           border: Border.all(
-                            color: AppTheme.accent.withValues(alpha: 0.45),
+                            color: (isLocal
+                                    ? AppTheme.accent
+                                    : AppTheme.peerColor(id, isDark: true))
+                                .withValues(alpha: 0.60),
+                            width: 1.5,
                           ),
                         ),
                         alignment: Alignment.center,
@@ -610,7 +617,7 @@ class _CallTabState extends State<CallTab> {
                       color: AppTheme.accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(20),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.videocam_outlined,
                       size: 30,
                       color: AppTheme.accent,
@@ -689,7 +696,7 @@ class _CallTabState extends State<CallTab> {
                     width: 8,
                     height: 8,
                     margin: const EdgeInsets.only(left: 2, right: 7),
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       color: AppTheme.accent,
                       shape: BoxShape.circle,
                     ),
@@ -1334,7 +1341,7 @@ class _FullscreenVideoViewerState extends State<_FullscreenVideoViewer> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (widget.screenSharing) ...[
-                          const Icon(
+                          Icon(
                             Icons.screen_share_rounded,
                             size: 14,
                             color: AppTheme.accent,

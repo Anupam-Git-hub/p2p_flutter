@@ -368,20 +368,14 @@ class _FileShareTabState extends State<FileShareTab> {
                               onPressed: () => OpenFilex.open(t.localPath!),
                               child: const Text('Open'),
                             ),
-                          if ((t.status == TransferStatus.pendingOffer ||
-                                  t.status == TransferStatus.transferring) &&
-                              t.direction == TransferDirection.sending)
+                          if (t.status == TransferStatus.transferring ||
+                              (t.status == TransferStatus.pendingOffer &&
+                                  t.direction == TransferDirection.sending))
                             TextButton(
-                              onPressed: () {
-                                if (t.status == TransferStatus.pendingOffer) {
-                                  c.cancelOutgoingFileOffer(t);
-                                } else {
-                                  c.webrtc.cancelOutgoingTransfer(
-                                    t.peerId,
-                                    t.transferId,
-                                  );
-                                }
-                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: AppTheme.danger,
+                              ),
+                              onPressed: () => c.cancelFileTransfer(t),
                               child: const Text('Cancel'),
                             ),
                         ],

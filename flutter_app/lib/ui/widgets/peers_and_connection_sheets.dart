@@ -276,9 +276,18 @@ class _ConnectedPeersSheet extends StatelessWidget {
                                       height: 38,
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
-                                        color: Theme.of(ctx)
-                                            .colorScheme
-                                            .secondaryContainer,
+                                        color: AppTheme.peerColor(
+                                          p.id,
+                                          isDark: Theme.of(ctx).brightness ==
+                                              Brightness.dark,
+                                        ).withValues(alpha: 0.16),
+                                        border: Border.all(
+                                          color: AppTheme.peerColor(
+                                            p.id,
+                                            isDark: Theme.of(ctx).brightness ==
+                                                Brightness.dark,
+                                          ).withValues(alpha: 0.45),
+                                        ),
                                       ),
                                       alignment: Alignment.center,
                                       child: Text(
@@ -286,9 +295,11 @@ class _ConnectedPeersSheet extends StatelessWidget {
                                         style: TextStyle(
                                           fontSize: 13.5,
                                           fontWeight: FontWeight.w700,
-                                          color: Theme.of(ctx)
-                                              .colorScheme
-                                              .onSecondaryContainer,
+                                          color: AppTheme.peerColor(
+                                            p.id,
+                                            isDark: Theme.of(ctx).brightness ==
+                                                Brightness.dark,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -339,8 +350,8 @@ class _ConnectedPeersSheet extends StatelessWidget {
                                   ),
                                 ),
                                 if (p.inCall)
-                                  const Padding(
-                                    padding: EdgeInsets.only(right: 4),
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 4),
                                     child: Icon(
                                       Icons.videocam_rounded,
                                       size: 17,
@@ -876,7 +887,7 @@ class _ConnectionMethodsSheet extends StatelessWidget {
                                 ),
                               ),
                               if (active)
-                                const _MethodTag(
+                                _MethodTag(
                                   label: 'Active',
                                   color: AppTheme.accent,
                                 )

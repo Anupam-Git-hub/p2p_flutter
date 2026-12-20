@@ -7,6 +7,7 @@ import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
 import '../../services/crypto_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/appearance_sheet.dart';
 
 class LobbyScreen extends StatefulWidget {
   final AppController controller;
@@ -297,15 +298,29 @@ class _LobbyScreenState extends State<LobbyScreen> {
                         GlassSurface(
                           borderRadius: BorderRadius.circular(12),
                           blur: 10,
-                          child: IconButton(
-                            onPressed: c.toggleTheme,
-                            icon: Icon(
-                              isDark
-                                  ? Icons.light_mode_outlined
-                                  : Icons.dark_mode_outlined,
-                              size: 19,
-                            ),
-                            tooltip: isDark ? 'Light mode' : 'Dark mode',
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                onPressed: () => showAppearanceSheet(context, c),
+                                icon: Icon(
+                                  Icons.palette_outlined,
+                                  size: 19,
+                                  color: AppTheme.accentText(isDark),
+                                ),
+                                tooltip: 'Theme & colors',
+                              ),
+                              IconButton(
+                                onPressed: c.toggleTheme,
+                                icon: Icon(
+                                  isDark
+                                      ? Icons.light_mode_outlined
+                                      : Icons.dark_mode_outlined,
+                                  size: 19,
+                                ),
+                                tooltip: isDark ? 'Light mode' : 'Dark mode',
+                              ),
+                            ],
                           ),
                         ),
                       ],
@@ -354,21 +369,21 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                   color: AppTheme.accent.withValues(alpha: 0.30),
                                 ),
                               ),
-                              child: const Row(
+                              child: Row(
                                 children: [
                                   Icon(
                                     Icons.link_rounded,
                                     size: 16,
-                                    color: AppTheme.accent,
+                                    color: AppTheme.accentText(isDark),
                                   ),
-                                  SizedBox(width: 8),
+                                  const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
                                       'Room loaded from invite link.',
                                       style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w600,
-                                        color: AppTheme.accent,
+                                        color: AppTheme.accentText(isDark),
                                       ),
                                     ),
                                   ),

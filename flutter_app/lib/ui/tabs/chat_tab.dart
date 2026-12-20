@@ -172,7 +172,7 @@ class _ChatTabState extends State<ChatTab> {
                     isDark: isDark,
                     hasAlert: peerHasOffer,
                     dotColor: p.isConnected
-                        ? AppTheme.accent
+                        ? AppTheme.peerColor(p.id, isDark: isDark)
                         : (isDark
                             ? const Color(0xFFFBBF24)
                             : const Color(0xFFB45309)),
@@ -264,19 +264,49 @@ class _ChatTabState extends State<ChatTab> {
                                   .color,
                           border: Border.all(
                             color: m.isSelf
-                                ? AppTheme.accent.withValues(alpha: 0.25)
-                                : Theme.of(context).dividerColor,
+                                ? AppTheme.accent.withValues(alpha: 0.30)
+                                : AppTheme.peerColor(
+                                    m.senderId,
+                                    isDark: isDark,
+                                  ).withValues(alpha: isDark ? 0.30 : 0.28),
                           ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              m.isSelf ? 'You' : m.senderName,
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    m.isSelf ? 'You' : m.senderName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: m.isSelf
+                                          ? AppTheme.accentText(isDark)
+                                          : AppTheme.peerColor(
+                                              m.senderId,
+                                              isDark: isDark,
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  _formatMsgTime(
+                                    m.timestamp,
+                                    MediaQuery.of(context).alwaysUse24HourFormat,
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
+                                    color: subtleText,
+                                  ),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 4),
                             if (m.kind == ChatMessageKind.text)
@@ -393,7 +423,7 @@ class _ChatTabState extends State<ChatTab> {
                                   color: AppTheme.accent.withValues(alpha: 0.14),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
-                                child: const Icon(
+                                child: Icon(
                                   Icons.download_rounded,
                                   size: 18,
                                   color: AppTheme.accent,
@@ -513,10 +543,7 @@ class _ChatTabState extends State<ChatTab> {
                                     ),
                                   ),
                                   if (isPendingOut ||
-                                      (t.status ==
-                                              TransferStatus.transferring &&
-                                          t.direction ==
-                                              TransferDirection.sending))
+                                      t.status == TransferStatus.transferring)
                                     TextButton(
                                       style: TextButton.styleFrom(
                                         foregroundColor: AppTheme.danger,
@@ -526,16 +553,7 @@ class _ChatTabState extends State<ChatTab> {
                                           vertical: 4,
                                         ),
                                       ),
-                                      onPressed: () {
-                                        if (isPendingOut) {
-                                          c.cancelOutgoingFileOffer(t);
-                                        } else {
-                                          c.webrtc.cancelOutgoingTransfer(
-                                            t.peerId,
-                                            t.transferId,
-                                          );
-                                        }
-                                      },
+                                      onPressed: () => c.cancelFileTransfer(t),
                                       child: const Text('Cancel'),
                                     ),
                                   if (isFailed)
@@ -737,6 +755,18 @@ class _ChatTabState extends State<ChatTab> {
       ],
     );
   }
+
+  String _formatMsgTime(DateTime dt, bool use24h) {
+    final local = dt.toLocal();
+    final min = local.minute.toString().padLeft(2, '0');
+    if (use24h) {
+      final hr = local.hour.toString().padLeft(2, '0');
+      return '$hr:$min';
+    }
+    final period = local.hour >= 12 ? 'PM' : 'AM';
+    final h12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    return '$h12:$min $period';
+  }
 }
 
 class _ThreadPill extends StatelessWidget {
@@ -813,7 +843,7 @@ class _ThreadPill extends StatelessWidget {
                 Container(
                   width: 7,
                   height: 7,
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: AppTheme.accent,
                   ),

@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/p2p_models.dart';
+import '../ui/theme/app_theme.dart';
 import 'crypto_service.dart';
 import 'signaling_service.dart';
 import 'webrtc_service.dart';
@@ -34,6 +35,7 @@ class AppController extends ChangeNotifier {
   String passphrase = '';
   SignalingMode signalingMode = SignalingMode.cf;
   bool darkMode = true;
+  AccentPreset accentPreset = AccentPreset.emerald;
   VideoQualityPreset videoQuality = VideoQualityPreset.auto;
   int locationIntervalSec = 15;
   bool locationConsentGiven = false;
@@ -112,6 +114,8 @@ class AppController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     savedDisplayName = prefs.getString('displayName') ?? '';
     darkMode = prefs.getBool('darkMode') ?? true;
+    accentPreset = AccentPreset.fromId(prefs.getString('accentPreset'));
+    AppTheme.activeAccent = accentPreset;
     signalingMode = SignalingModeX.fromId(prefs.getString('signalingMode'));
     locationIntervalSec = prefs.getInt('locInterval') ?? 15;
     locationConsentGiven = prefs.getBool('locConsent') ?? false;
@@ -129,6 +133,7 @@ class AppController extends ChangeNotifier {
       await prefs.setString('displayName', savedDisplayName);
     }
     await prefs.setBool('darkMode', darkMode);
+    await prefs.setString('accentPreset', accentPreset.id);
     await prefs.setString('signalingMode', signalingMode.id);
     await prefs.setInt('locInterval', locationIntervalSec);
     await prefs.setBool('locConsent', locationConsentGiven);
@@ -263,6 +268,14 @@ class AppController extends ChangeNotifier {
 
   void toggleTheme() {
     darkMode = !darkMode;
+    _savePrefs();
+    notifyListeners();
+  }
+
+  void setAccentPreset(AccentPreset preset) {
+    if (accentPreset == preset) return;
+    accentPreset = preset;
+    AppTheme.activeAccent = preset;
     _savePrefs();
     notifyListeners();
   }
@@ -1045,6 +1058,36 @@ class AppController extends ChangeNotifier {
     });
     transfers.remove(item.id);
     notifyListeners();
+  }
+
+  Future<void> cancelFileTransfer(FileTransferItem item) async {
+    if (item.status == TransferStatus.pendingOffer &&
+        item.direction == TransferDirection.sending) {
+      cancelOutgoingFileOffer(item);
+      return;
+    }
+
+    final isIncoming = item.direction == TransferDirection.receiving;
+    item.status = TransferStatus.failed;
+    item.speedBps = 0;
+    item.errorMessage =
+        isIncoming ? 'Cancelled by receiver' : 'Cancelled by sender';
+    notifyListeners();
+
+    if (item.channelKind == TransferChannelKind.nearbyOffline) {
+      await signaling.nearby.cancelFileTransfer(
+        item.peerId,
+        item.transferId,
+        isIncoming: isIncoming,
+      );
+      return;
+    }
+
+    if (isIncoming) {
+      await webrtc.cancelIncomingTransfer(item.peerId, item.transferId);
+    } else {
+      await webrtc.cancelOutgoingTransfer(item.peerId, item.transferId);
+    }
   }
 
   // =========================================================================

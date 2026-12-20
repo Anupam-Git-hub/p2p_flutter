@@ -58,8 +58,8 @@ class _P2pRoomAppState extends State<P2pRoomApp> {
           title: 'P2P Room',
           debugShowCheckedModeBanner: false,
           scrollBehavior: const _MaterialYouScrollBehavior(),
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
+          theme: AppTheme.light(preset: _controller.accentPreset),
+          darkTheme: AppTheme.dark(preset: _controller.accentPreset),
           themeMode: _controller.darkMode ? ThemeMode.dark : ThemeMode.light,
           home: AnimatedSwitcher(
             duration: const Duration(milliseconds: 300),

@@ -12,6 +12,7 @@ import '../tabs/file_share_tab.dart';
 import '../tabs/game_tab.dart';
 import '../tabs/map_tab.dart';
 import '../theme/app_theme.dart';
+import '../widgets/appearance_sheet.dart';
 import '../widgets/leave_room_dialog.dart';
 import '../widgets/peers_and_connection_sheets.dart';
 import '../widgets/qr_pair_sheet.dart';
@@ -189,6 +190,15 @@ class RoomShellScreen extends StatelessWidget {
                         tooltip: 'Manual QR Pair',
                       ),
                       IconButton(
+                        onPressed: () => showAppearanceSheet(context, c),
+                        icon: Icon(
+                          Icons.palette_outlined,
+                          size: 20,
+                          color: AppTheme.accentText(isDark),
+                        ),
+                        tooltip: 'Theme & colors',
+                      ),
+                      IconButton(
                         onPressed: c.toggleTheme,
                         icon: Icon(
                           c.darkMode
@@ -298,7 +308,7 @@ class RoomShellScreen extends StatelessWidget {
                     borderColor: AppTheme.accent.withValues(alpha: 0.35),
                     child: Row(
                       children: [
-                        const Icon(Icons.ring_volume,
+                        Icon(Icons.ring_volume,
                             color: AppTheme.accent, size: 20),
                         const SizedBox(width: 10),
                         Expanded(
@@ -388,7 +398,7 @@ class RoomShellScreen extends StatelessWidget {
                     borderColor: AppTheme.accent.withValues(alpha: 0.25),
                     child: Row(
                       children: [
-                        const Icon(Icons.check_circle_outline,
+                        Icon(Icons.check_circle_outline,
                             size: 15, color: AppTheme.accent),
                         const SizedBox(width: 8),
                         Expanded(

@@ -2,7 +2,66 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-/// Monochrome zinc + emerald glassy palette inspired by the P2P Room web app.
+/// Curated high-contrast accent palettes that pair cleanly with both Light & Dark zinc surfaces.
+enum AccentPreset {
+  emerald(
+    id: 'emerald',
+    label: 'Emerald',
+    color: Color(0xFF10B981),
+    lightText: Color(0xFF047857),
+  ),
+  ocean(
+    id: 'ocean',
+    label: 'Ocean',
+    color: Color(0xFF0EA5E9),
+    lightText: Color(0xFF0369A1),
+  ),
+  violet(
+    id: 'violet',
+    label: 'Violet',
+    color: Color(0xFF8B5CF6),
+    lightText: Color(0xFF6D28D9),
+  ),
+  teal(
+    id: 'teal',
+    label: 'Teal',
+    color: Color(0xFF14B8A6),
+    lightText: Color(0xFF0F766E),
+  ),
+  amber(
+    id: 'amber',
+    label: 'Amber',
+    color: Color(0xFFF59E0B),
+    lightText: Color(0xFFB45309),
+  ),
+  rose(
+    id: 'rose',
+    label: 'Rose',
+    color: Color(0xFFF43F5E),
+    lightText: Color(0xFFBE123C),
+  );
+
+  final String id;
+  final String label;
+  final Color color;
+  final Color lightText;
+
+  const AccentPreset({
+    required this.id,
+    required this.label,
+    required this.color,
+    required this.lightText,
+  });
+
+  static AccentPreset fromId(String? id) {
+    for (final p in AccentPreset.values) {
+      if (p.id == id) return p;
+    }
+    return AccentPreset.emerald;
+  }
+}
+
+/// Monochrome zinc + switchable accent glassy palette inspired by the P2P Room web app.
 /// Explicit foreground/background tokens across every Material 3 widget ensure
 /// crisp, high-contrast legibility in both Light and Dark modes.
 class AppTheme {
@@ -16,9 +75,44 @@ class AppTheme {
   static const Color inputDark = Color(0xFF15181E);
   static const Color borderDark = Color(0xFF23262E);
 
-  static const Color accent = Color(0xFF10B981);
+  static AccentPreset activeAccent = AccentPreset.emerald;
+
+  static Color get accent => activeAccent.color;
+  static Color accentText(bool isDark) =>
+      isDark ? activeAccent.color : activeAccent.lightText;
+
   static const Color danger = Color(0xFFDC2626);
   static const Color info = Color(0xFF3B82F6);
+
+  // Consistent, accessible per-peer palette for group chats, DM pills & call avatars.
+  static const List<Color> _peerPaletteDark = [
+    Color(0xFF34D399), // Emerald
+    Color(0xFF38BDF8), // Sky Blue
+    Color(0xFFA78BFA), // Violet
+    Color(0xFFFBBF24), // Amber
+    Color(0xFFFB7185), // Rose
+    Color(0xFF2DD4BF), // Teal
+  ];
+
+  static const List<Color> _peerPaletteLight = [
+    Color(0xFF047857), // Emerald dark
+    Color(0xFF0369A1), // Sky dark
+    Color(0xFF6D28D9), // Violet dark
+    Color(0xFFB45309), // Amber dark
+    Color(0xFFBE123C), // Rose dark
+    Color(0xFF0F766E), // Teal dark
+  ];
+
+  /// Returns a stable distinct color for a given peer ID (with crisp contrast for light/dark).
+  static Color peerColor(String seed, {required bool isDark}) {
+    var hash = 2166136261;
+    for (var i = 0; i < seed.length; i++) {
+      hash ^= seed.codeUnitAt(i);
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    final palette = isDark ? _peerPaletteDark : _peerPaletteLight;
+    return palette[hash % palette.length];
+  }
 
   static TextStyle monoStyle(
     BuildContext context, {
@@ -35,7 +129,9 @@ class AppTheme {
     );
   }
 
-  static ThemeData light() {
+  static ThemeData light({AccentPreset? preset}) {
+    if (preset != null) activeAccent = preset;
+    final secondaryColor = accent;
     const fg = Color(0xFF09090B);
     const muted = Color(0xFF52525B);
     const tonalBg = Color(0xFFE4E4E7);
@@ -48,12 +144,12 @@ class AppTheme {
       scaffoldBackgroundColor: bgLight,
       canvasColor: cardLight,
       dividerColor: borderLight,
-      colorScheme: const ColorScheme.light(
+      colorScheme: ColorScheme.light(
         primary: fg,
         onPrimary: Colors.white,
-        primaryContainer: Color(0xFFE4E4E7),
+        primaryContainer: const Color(0xFFE4E4E7),
         onPrimaryContainer: fg,
-        secondary: accent,
+        secondary: secondaryColor,
         onSecondary: Colors.white,
         secondaryContainer: tonalBg,
         onSecondaryContainer: fg,
@@ -298,7 +394,9 @@ class AppTheme {
     );
   }
 
-  static ThemeData dark() {
+  static ThemeData dark({AccentPreset? preset}) {
+    if (preset != null) activeAccent = preset;
+    final secondaryColor = accent;
     const fg = Color(0xFFF4F5F7);
     const muted = Color(0xFFA1A1AA);
     const tonalBg = Color(0xFF1E222B);
@@ -311,13 +409,13 @@ class AppTheme {
       scaffoldBackgroundColor: bgDark,
       canvasColor: cardDark,
       dividerColor: borderDark,
-      colorScheme: const ColorScheme.dark(
+      colorScheme: ColorScheme.dark(
         primary: fg,
-        onPrimary: Color(0xFF09090B),
+        onPrimary: const Color(0xFF09090B),
         primaryContainer: tonalBg,
         onPrimaryContainer: fg,
-        secondary: accent,
-        onSecondary: Color(0xFF09090B),
+        secondary: secondaryColor,
+        onSecondary: const Color(0xFF09090B),
         secondaryContainer: tonalBg,
         onSecondaryContainer: fg,
         surface: cardDark,

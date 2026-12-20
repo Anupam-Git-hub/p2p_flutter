@@ -350,6 +350,46 @@ class NearbyTransportService {
     }
   }
 
+  Future<void> cancelFileTransfer(
+    String peerId,
+    String transferId, {
+    required bool isIncoming,
+  }) async {
+    final map = isIncoming ? _pendingIncomingPayloads : _activeOutgoingPayloads;
+    final matchingIds = map.entries
+        .where((e) =>
+            e.value['transferId'] == transferId &&
+            (e.value['peerId'] == peerId || peerId.isEmpty))
+        .map((e) => e.key)
+        .toList();
+    for (final payloadId in matchingIds) {
+      final meta = map.remove(payloadId);
+      final tempFile =
+          isIncoming ? _activeIncomingTempFiles.remove(payloadId) : null;
+      try {
+        await _nearby.cancelPayload(payloadId);
+      } catch (_) {}
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } catch (_) {}
+      }
+      if (meta != null) {
+        onFileProgress?.call(
+          (meta['transferId'] as String?) ?? transferId,
+          peerId,
+          (meta['fileName'] as String?) ?? 'File',
+          0,
+          (meta['totalBytes'] as int?) ?? (meta['size'] as int?) ?? 0,
+          isIncoming,
+          false,
+          null,
+          isIncoming ? 'Cancelled by receiver' : 'Cancelled by sender',
+        );
+      }
+    }
+  }
+
   void _onPayloadReceived(String endpointId, Payload payload) {
     final peerId = _endpointToPeerId[endpointId] ?? endpointId;
     if (payload.type == PayloadType.BYTES && payload.bytes != null) {
