@@ -294,7 +294,7 @@ class _CallTabState extends State<CallTab> {
     VoidCallback? onTap,
     VoidCallback? onDoubleTap,
   }) {
-    final radius = BorderRadius.circular(isCompact ? 16 : 20);
+    final radius = BorderRadius.circular(AppTheme.radiusCard);
     final isLocal = id == _localTileId;
 
     return GestureDetector(
@@ -307,18 +307,9 @@ class _CallTabState extends State<CallTab> {
           border: Border.all(
             color: highlighted
                 ? AppTheme.accent
-                : Colors.white.withValues(alpha: isCompact ? 0.28 : 0.10),
-            width: highlighted ? 2.2 : 1,
+                : Colors.white.withValues(alpha: isCompact ? 0.28 : 0.12),
+            width: highlighted ? 2.0 : 1.0,
           ),
-          boxShadow: isCompact
-              ? [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.42),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                  ),
-                ]
-              : null,
         ),
         child: ClipRRect(
           borderRadius: radius,
@@ -421,7 +412,8 @@ class _CallTabState extends State<CallTab> {
                           ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.58),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusControl),
                             border: Border.all(
                               color: Colors.white.withValues(alpha: 0.14),
                             ),
@@ -496,7 +488,8 @@ class _CallTabState extends State<CallTab> {
                         ),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.62),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusControl),
                           border: Border.all(
                             color: Colors.white.withValues(alpha: 0.14),
                           ),
@@ -605,7 +598,7 @@ class _CallTabState extends State<CallTab> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: GlassSurface(
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(AppTheme.radiusModal),
               padding: const EdgeInsets.all(26),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -615,7 +608,7 @@ class _CallTabState extends State<CallTab> {
                     height: 60,
                     decoration: BoxDecoration(
                       color: AppTheme.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     ),
                     child: Icon(
                       Icons.videocam_outlined,
@@ -624,13 +617,9 @@ class _CallTabState extends State<CallTab> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
+                  Text(
                     'Call Studio',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.4,
-                    ),
+                    style: AppTheme.headingStyle(context, fontSize: 20),
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -688,7 +677,8 @@ class _CallTabState extends State<CallTab> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: GlassSurface(
-              borderRadius: BorderRadius.circular(16),
+              blur: 12,
+              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: Row(
                 children: [
@@ -1017,7 +1007,8 @@ class _CallTabState extends State<CallTab> {
                           ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.62),
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusControl),
                             border: Border.all(
                               color: Colors.white.withValues(alpha: 0.14),
                             ),
@@ -1085,7 +1076,8 @@ class _CallTabState extends State<CallTab> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
               child: GlassSurface(
-                borderRadius: BorderRadius.circular(24),
+                blur: 12,
+                borderRadius: BorderRadius.circular(AppTheme.radiusModal),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 child: Wrap(
@@ -1198,14 +1190,14 @@ class _TileMiniButton extends StatelessWidget {
       message: tooltip,
       child: Material(
         color: Colors.black.withValues(alpha: 0.60),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(AppTheme.radiusControl),
               border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
             ),
             child: Icon(icon, size: 15, color: Colors.white),

@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 /// Curated high-contrast accent palettes that pair cleanly with both Light & Dark zinc surfaces.
 enum AccentPreset {
@@ -61,19 +62,36 @@ enum AccentPreset {
   }
 }
 
-/// Monochrome zinc + switchable accent glassy palette inspired by the P2P Room web app.
-/// Explicit foreground/background tokens across every Material 3 widget ensure
-/// crisp, high-contrast legibility in both Light and Dark modes.
+/// Modern minimalistic zinc + switchable accent glassy palette.
+/// Headings (h1–h4): Plus Jakarta Sans
+/// Body & UI text: DM Sans
+/// Codes, passphrases, timers & numbers: JetBrains Mono (tabular figures)
 class AppTheme {
-  static const Color bgLight = Color(0xFFF3F4F6);
+  static const Color bgLight = Color(0xFFF7F7F8);
   static const Color cardLight = Colors.white;
   static const Color inputLight = Color(0xFFF4F4F5);
   static const Color borderLight = Color(0xFFE4E4E7);
 
-  static const Color bgDark = Color(0xFF07080A);
-  static const Color cardDark = Color(0xFF101216);
-  static const Color inputDark = Color(0xFF15181E);
-  static const Color borderDark = Color(0xFF23262E);
+  static const Color bgDark = Color(0xFF090A0D);
+  static const Color cardDark = Color(0xFF111318);
+  static const Color inputDark = Color(0xFF161920);
+  static const Color borderDark = Color(0xFF23262F);
+
+  static const double radiusControl = 12.0; // Inputs & buttons
+  static const double radiusCard = 16.0; // Cards & chat bubbles
+  static const double radiusModal = 24.0; // Centered modals & sheets
+
+  static const Curve snappyCurve = Cubic(0.16, 1.0, 0.3, 1.0);
+  static const Duration snappyDuration = Duration(milliseconds: 190);
+
+  /// Respects OS "Remove animations" / prefers-reduced-motion.
+  static Duration motionDuration(
+    BuildContext context, [
+    Duration normal = snappyDuration,
+  ]) {
+    final disable = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    return disable ? Duration.zero : normal;
+  }
 
   static AccentPreset activeAccent = AccentPreset.emerald;
 
@@ -114,18 +132,160 @@ class AppTheme {
     return palette[hash % palette.length];
   }
 
+  /// Headings (h1–h4): Plus Jakarta Sans
+  static TextStyle headingStyle(
+    BuildContext context, {
+    double fontSize = 18,
+    FontWeight fontWeight = FontWeight.w700,
+    double letterSpacing = -0.35,
+    double? height,
+    Color? color,
+  }) {
+    return GoogleFonts.plusJakartaSans(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      letterSpacing: letterSpacing,
+      height: height,
+      color: color ?? Theme.of(context).colorScheme.onSurface,
+    );
+  }
+
+  /// Body & UI text helper: DM Sans
+  static TextStyle uiStyle(
+    BuildContext context, {
+    double fontSize = 13.5,
+    FontWeight fontWeight = FontWeight.w500,
+    double? height,
+    Color? color,
+    TextDecoration? decoration,
+  }) {
+    return GoogleFonts.dmSans(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      height: height,
+      color: color ?? Theme.of(context).colorScheme.onSurface,
+      decoration: decoration,
+    );
+  }
+
+  /// Codes, passphrases, timers, & numbers: JetBrains Mono with tabular figures
   static TextStyle monoStyle(
     BuildContext context, {
     double fontSize = 12,
     FontWeight fontWeight = FontWeight.w500,
     Color? color,
+    double? letterSpacing,
   }) {
-    return TextStyle(
-      fontFamily: 'monospace',
+    return GoogleFonts.jetBrainsMono(
       fontSize: fontSize,
       fontWeight: fontWeight,
+      letterSpacing: letterSpacing,
       color: color ?? Theme.of(context).colorScheme.onSurface,
       fontFeatures: const [FontFeature.tabularFigures()],
+    );
+  }
+
+  static TextTheme _buildTextTheme({
+    required Brightness brightness,
+    required Color fg,
+    required Color muted,
+  }) {
+    final base = brightness == Brightness.dark
+        ? ThemeData.dark().textTheme
+        : ThemeData.light().textTheme;
+    final dmBase = GoogleFonts.dmSansTextTheme(base);
+
+    return dmBase.copyWith(
+      displayLarge: GoogleFonts.plusJakartaSans(
+        fontSize: 40,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -1.2,
+        height: 1.08,
+        color: fg,
+      ),
+      displayMedium: GoogleFonts.plusJakartaSans(
+        fontSize: 34,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -1.0,
+        height: 1.1,
+        color: fg,
+      ),
+      displaySmall: GoogleFonts.plusJakartaSans(
+        fontSize: 28,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.8,
+        height: 1.12,
+        color: fg,
+      ),
+      headlineLarge: GoogleFonts.plusJakartaSans(
+        fontSize: 30,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.9,
+        height: 1.1,
+        color: fg,
+      ),
+      headlineMedium: GoogleFonts.plusJakartaSans(
+        fontSize: 26,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.75,
+        height: 1.14,
+        color: fg,
+      ),
+      headlineSmall: GoogleFonts.plusJakartaSans(
+        fontSize: 21,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.5,
+        height: 1.2,
+        color: fg,
+      ),
+      titleLarge: GoogleFonts.plusJakartaSans(
+        fontSize: 18.5,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.4,
+        color: fg,
+      ),
+      titleMedium: GoogleFonts.plusJakartaSans(
+        fontSize: 15.5,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.25,
+        color: fg,
+      ),
+      titleSmall: GoogleFonts.plusJakartaSans(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        letterSpacing: -0.15,
+        color: fg,
+      ),
+      bodyLarge: GoogleFonts.dmSans(
+        fontSize: 15,
+        color: fg,
+        height: 1.45,
+      ),
+      bodyMedium: GoogleFonts.dmSans(
+        fontSize: 14,
+        color: fg,
+        height: 1.45,
+      ),
+      bodySmall: GoogleFonts.dmSans(
+        fontSize: 12,
+        color: muted,
+        height: 1.38,
+      ),
+      labelLarge: GoogleFonts.dmSans(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w600,
+        color: fg,
+      ),
+      labelMedium: GoogleFonts.dmSans(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        color: fg,
+      ),
+      labelSmall: GoogleFonts.dmSans(
+        fontSize: 11,
+        fontWeight: FontWeight.w500,
+        color: muted,
+      ),
     );
   }
 
@@ -161,77 +321,29 @@ class AppTheme {
         error: danger,
         onError: Colors.white,
       ),
-      textTheme: const TextTheme(
-        headlineMedium: TextStyle(
-          fontSize: 27,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.8,
-          height: 1.12,
-          color: fg,
-        ),
-        titleLarge: TextStyle(
-          fontSize: 19,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.4,
-          color: fg,
-        ),
-        titleMedium: TextStyle(
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.2,
-          color: fg,
-        ),
-        titleSmall: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        bodyLarge: TextStyle(
-          fontSize: 15,
-          color: fg,
-          height: 1.4,
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 14,
-          color: fg,
-          height: 1.4,
-        ),
-        bodySmall: TextStyle(
-          fontSize: 12,
-          color: muted,
-          height: 1.35,
-        ),
-        labelLarge: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        labelMedium: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        labelSmall: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w500,
-          color: muted,
-        ),
+      textTheme: _buildTextTheme(
+        brightness: Brightness.light,
+        fg: fg,
+        muted: muted,
       ),
       iconTheme: const IconThemeData(color: fg),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: fg,
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 66,
-        backgroundColor: Colors.white.withValues(alpha: 0.80),
-        indicatorColor: accent.withValues(alpha: 0.16),
+        height: 64,
+        backgroundColor: Colors.white.withValues(alpha: 0.86),
+        indicatorColor: accent.withValues(alpha: 0.14),
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return TextStyle(
+          return GoogleFonts.dmSans(
             fontSize: 11,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? fg : muted,
@@ -240,68 +352,82 @@ class AppTheme {
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            size: 21,
+            size: 20,
             color: selected ? fg : muted,
           );
         }),
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: Colors.white.withValues(alpha: 0.78),
+        backgroundColor: Colors.white.withValues(alpha: 0.84),
         foregroundColor: fg,
         iconTheme: const IconThemeData(color: fg),
         actionsIconTheme: const IconThemeData(color: fg),
-        titleTextStyle: const TextStyle(
+        titleTextStyle: GoogleFonts.plusJakartaSans(
           color: fg,
           fontSize: 15.5,
           fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
         ),
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
       ),
       cardTheme: CardThemeData(
-        color: Colors.white.withValues(alpha: 0.86),
+        color: Colors.white.withValues(alpha: 0.94),
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: borderLight.withValues(alpha: 0.95)),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: borderLight.withValues(alpha: 0.9)),
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: Colors.white.withValues(alpha: 0.96),
+        backgroundColor: Colors.white.withValues(alpha: 0.98),
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(radiusModal)),
         ),
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: const WidgetStatePropertyAll(3.5),
+        radius: const Radius.circular(99),
+        thumbColor: WidgetStatePropertyAll(fg.withValues(alpha: 0.18)),
+        trackColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: cardLight,
         surfaceTintColor: Colors.transparent,
-        titleTextStyle: const TextStyle(
+        titleTextStyle: GoogleFonts.plusJakartaSans(
           color: fg,
           fontSize: 18,
           fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
         ),
-        contentTextStyle: const TextStyle(
+        contentTextStyle: GoogleFonts.dmSans(
           color: muted,
           fontSize: 14,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusModal),
+          side: const BorderSide(color: borderLight),
+        ),
       ),
       dropdownMenuTheme: DropdownMenuThemeData(
-        textStyle: const TextStyle(color: fg, fontSize: 13.5),
-        menuStyle: MenuStyle(
-          backgroundColor: const WidgetStatePropertyAll(cardLight),
-          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        textStyle: GoogleFonts.dmSans(color: fg, fontSize: 13.5),
+        menuStyle: const MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(cardLight),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white.withValues(alpha: 0.90),
-        hintStyle: const TextStyle(color: Color(0xFF71717A), fontSize: 13.5),
-        labelStyle: const TextStyle(color: muted, fontSize: 13),
-        floatingLabelStyle: const TextStyle(
+        fillColor: Colors.white.withValues(alpha: 0.94),
+        hintStyle: GoogleFonts.dmSans(
+          color: const Color(0xFF71717A),
+          fontSize: 13.5,
+        ),
+        labelStyle: GoogleFonts.dmSans(color: muted, fontSize: 13),
+        floatingLabelStyle: GoogleFonts.dmSans(
           color: fg,
           fontSize: 13,
           fontWeight: FontWeight.w600,
@@ -338,7 +464,7 @@ class AppTheme {
         labelStyle: WidgetStateTextStyle.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           final disabled = states.contains(WidgetState.disabled);
-          return TextStyle(
+          return GoogleFonts.dmSans(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
             color: disabled
@@ -355,7 +481,7 @@ class AppTheme {
             if (states.contains(WidgetState.disabled)) {
               return const Color(0xFFF4F4F5);
             }
-            return Colors.white.withValues(alpha: 0.85);
+            return Colors.white.withValues(alpha: 0.9);
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return chipSelectedFg;
@@ -363,8 +489,8 @@ class AppTheme {
             return fg;
           }),
           side: const WidgetStatePropertyAll(BorderSide(color: borderLight)),
-          textStyle: const WidgetStatePropertyAll(
-            TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          textStyle: WidgetStatePropertyAll(
+            GoogleFonts.dmSans(fontSize: 12.5, fontWeight: FontWeight.w600),
           ),
         ),
       ),
@@ -376,7 +502,10 @@ class AppTheme {
           disabledForegroundColor: const Color(0xFF71717A),
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13.5,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         ),
       ),
@@ -384,10 +513,13 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: fg,
           disabledForegroundColor: const Color(0xFF9CA3AF),
-          backgroundColor: Colors.white.withValues(alpha: 0.78),
+          backgroundColor: Colors.white.withValues(alpha: 0.85),
           side: const BorderSide(color: borderLight),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         ),
       ),
@@ -399,7 +531,7 @@ class AppTheme {
     final secondaryColor = accent;
     const fg = Color(0xFFF4F5F7);
     const muted = Color(0xFFA1A1AA);
-    const tonalBg = Color(0xFF1E222B);
+    const tonalBg = Color(0xFF1A1D25);
     const chipSelectedBg = Color(0xFFF4F5F7);
     const chipSelectedFg = Color(0xFF09090B);
 
@@ -426,77 +558,29 @@ class AppTheme {
         error: danger,
         onError: Colors.white,
       ),
-      textTheme: const TextTheme(
-        headlineMedium: TextStyle(
-          fontSize: 27,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.8,
-          height: 1.12,
-          color: fg,
-        ),
-        titleLarge: TextStyle(
-          fontSize: 19,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.4,
-          color: fg,
-        ),
-        titleMedium: TextStyle(
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.2,
-          color: fg,
-        ),
-        titleSmall: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        bodyLarge: TextStyle(
-          fontSize: 15,
-          color: fg,
-          height: 1.4,
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 14,
-          color: fg,
-          height: 1.4,
-        ),
-        bodySmall: TextStyle(
-          fontSize: 12,
-          color: muted,
-          height: 1.35,
-        ),
-        labelLarge: TextStyle(
-          fontSize: 13.5,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        labelMedium: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: fg,
-        ),
-        labelSmall: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w500,
-          color: muted,
-        ),
+      textTheme: _buildTextTheme(
+        brightness: Brightness.dark,
+        fg: fg,
+        muted: muted,
       ),
       iconTheme: const IconThemeData(color: fg),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: fg,
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 66,
-        backgroundColor: cardDark.withValues(alpha: 0.78),
-        indicatorColor: accent.withValues(alpha: 0.18),
+        height: 64,
+        backgroundColor: cardDark.withValues(alpha: 0.86),
+        indicatorColor: accent.withValues(alpha: 0.16),
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return TextStyle(
+          return GoogleFonts.dmSans(
             fontSize: 11,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? fg : muted,
@@ -505,68 +589,82 @@ class AppTheme {
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            size: 21,
+            size: 20,
             color: selected ? fg : muted,
           );
         }),
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: cardDark.withValues(alpha: 0.72),
+        backgroundColor: cardDark.withValues(alpha: 0.80),
         foregroundColor: fg,
         iconTheme: const IconThemeData(color: fg),
         actionsIconTheme: const IconThemeData(color: fg),
-        titleTextStyle: const TextStyle(
+        titleTextStyle: GoogleFonts.plusJakartaSans(
           color: fg,
           fontSize: 15.5,
           fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
         ),
         elevation: 0,
         scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
       ),
       cardTheme: CardThemeData(
-        color: cardDark.withValues(alpha: 0.74),
+        color: cardDark.withValues(alpha: 0.88),
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(16),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: cardDark.withValues(alpha: 0.94),
+        backgroundColor: cardDark.withValues(alpha: 0.96),
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(radiusModal)),
         ),
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: const WidgetStatePropertyAll(3.5),
+        radius: const Radius.circular(99),
+        thumbColor: WidgetStatePropertyAll(fg.withValues(alpha: 0.22)),
+        trackColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: cardDark,
         surfaceTintColor: Colors.transparent,
-        titleTextStyle: const TextStyle(
+        titleTextStyle: GoogleFonts.plusJakartaSans(
           color: fg,
           fontSize: 18,
           fontWeight: FontWeight.w700,
+          letterSpacing: -0.3,
         ),
-        contentTextStyle: const TextStyle(
+        contentTextStyle: GoogleFonts.dmSans(
           color: muted,
           fontSize: 14,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusModal),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+        ),
       ),
       dropdownMenuTheme: DropdownMenuThemeData(
-        textStyle: const TextStyle(color: fg, fontSize: 13.5),
-        menuStyle: MenuStyle(
-          backgroundColor: const WidgetStatePropertyAll(cardDark),
-          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        textStyle: GoogleFonts.dmSans(color: fg, fontSize: 13.5),
+        menuStyle: const MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(cardDark),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: inputDark.withValues(alpha: 0.85),
-        hintStyle: const TextStyle(color: Color(0xFF71717A), fontSize: 13.5),
-        labelStyle: const TextStyle(color: muted, fontSize: 13),
-        floatingLabelStyle: const TextStyle(
+        fillColor: inputDark.withValues(alpha: 0.9),
+        hintStyle: GoogleFonts.dmSans(
+          color: const Color(0xFF71717A),
+          fontSize: 13.5,
+        ),
+        labelStyle: GoogleFonts.dmSans(color: muted, fontSize: 13),
+        floatingLabelStyle: GoogleFonts.dmSans(
           color: fg,
           fontSize: 13,
           fontWeight: FontWeight.w600,
@@ -603,7 +701,7 @@ class AppTheme {
         labelStyle: WidgetStateTextStyle.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           final disabled = states.contains(WidgetState.disabled);
-          return TextStyle(
+          return GoogleFonts.dmSans(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
             color: disabled
@@ -620,7 +718,7 @@ class AppTheme {
             if (states.contains(WidgetState.disabled)) {
               return const Color(0xFF181B22);
             }
-            return inputDark.withValues(alpha: 0.85);
+            return inputDark.withValues(alpha: 0.9);
           }),
           foregroundColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.selected)) return chipSelectedFg;
@@ -630,8 +728,8 @@ class AppTheme {
           side: WidgetStatePropertyAll(
             BorderSide(color: Colors.white.withValues(alpha: 0.12)),
           ),
-          textStyle: const WidgetStatePropertyAll(
-            TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          textStyle: WidgetStatePropertyAll(
+            GoogleFonts.dmSans(fontSize: 12.5, fontWeight: FontWeight.w600),
           ),
         ),
       ),
@@ -643,7 +741,10 @@ class AppTheme {
           disabledForegroundColor: const Color(0xFF71717A),
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13.5,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         ),
       ),
@@ -654,7 +755,10 @@ class AppTheme {
           backgroundColor: Colors.white.withValues(alpha: 0.04),
           side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+          textStyle: GoogleFonts.dmSans(
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         ),
       ),
@@ -671,7 +775,7 @@ class AppTheme {
   }
 }
 
-/// Subtle ambient backdrop so slightly glassy cards read crisply without clutter.
+/// Minimal neutral ambient backdrop keeping surfaces ultra-clean without heavy glow noise.
 class AmbientBackdrop extends StatelessWidget {
   final Widget child;
   const AmbientBackdrop({super.key, required this.child});
@@ -684,16 +788,16 @@ class AmbientBackdrop extends StatelessWidget {
         color: isDark ? AppTheme.bgDark : AppTheme.bgLight,
         gradient: RadialGradient(
           center: const Alignment(-0.85, -0.95),
-          radius: 1.35,
+          radius: 1.4,
           colors: isDark
               ? [
-                  AppTheme.accent.withValues(alpha: 0.10),
-                  const Color(0xFF0A0D12),
+                  AppTheme.accent.withValues(alpha: 0.07),
+                  const Color(0xFF0A0C10),
                   AppTheme.bgDark,
                 ]
               : [
-                  AppTheme.accent.withValues(alpha: 0.09),
-                  const Color(0xFFEEF1F4),
+                  AppTheme.accent.withValues(alpha: 0.06),
+                  const Color(0xFFF3F4F6),
                   AppTheme.bgLight,
                 ],
           stops: const [0.0, 0.45, 1.0],
@@ -704,7 +808,8 @@ class AmbientBackdrop extends StatelessWidget {
   }
 }
 
-/// Lightweight frosted glass surface matching the web HTML's subtle blur + hairline border.
+/// Crisp 1px hairline-bordered surface. Applies backdrop blur only when explicitly requested
+/// (for floating overlays, banners, and map pills) with zero heavy drop shadows.
 class GlassSurface extends StatelessWidget {
   final Widget child;
   final BorderRadius borderRadius;
@@ -717,10 +822,10 @@ class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
     required this.child,
-    this.borderRadius = const BorderRadius.all(Radius.circular(20)),
+    this.borderRadius = const BorderRadius.all(Radius.circular(16)),
     this.padding,
     this.margin,
-    this.blur = 12,
+    this.blur = 0,
     this.tint,
     this.borderColor,
   });
@@ -729,39 +834,37 @@ class GlassSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fill = tint ??
-        (isDark
-            ? AppTheme.cardDark.withValues(alpha: 0.72)
-            : Colors.white.withValues(alpha: 0.84));
+        (blur > 0
+            ? (isDark
+                ? AppTheme.cardDark.withValues(alpha: 0.80)
+                : Colors.white.withValues(alpha: 0.88))
+            : (isDark ? AppTheme.cardDark : AppTheme.cardLight));
     final stroke = borderColor ??
         (isDark
-            ? Colors.white.withValues(alpha: 0.09)
-            : Colors.black.withValues(alpha: 0.08));
+            ? Colors.white.withValues(alpha: 0.10)
+            : AppTheme.borderLight);
+
+    final surface = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: borderRadius,
+        border: Border.all(color: stroke, width: 1.0),
+      ),
+      child: child,
+    );
+
+    if (blur <= 0) {
+      return Container(margin: margin, child: surface);
+    }
 
     return Container(
       margin: margin,
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.045),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
       child: ClipRRect(
         borderRadius: borderRadius,
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: borderRadius,
-              border: Border.all(color: stroke),
-            ),
-            child: child,
-          ),
+          child: surface,
         ),
       ),
     );

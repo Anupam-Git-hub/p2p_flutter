@@ -24,7 +24,10 @@ Future<bool> showLeaveRoomConfirmDialog(
     barrierDismissible: true,
     barrierLabel: 'Dismiss leave room confirmation',
     barrierColor: Colors.black.withValues(alpha: 0.45),
-    transitionDuration: const Duration(milliseconds: 200),
+    transitionDuration: AppTheme.motionDuration(
+      context,
+      const Duration(milliseconds: 190),
+    ),
     pageBuilder: (ctx, _, __) {
       final isDark = Theme.of(ctx).brightness == Brightness.dark;
       return Center(
@@ -42,21 +45,15 @@ Future<bool> showLeaveRoomConfirmDialog(
                     padding: const EdgeInsets.all(22),
                     decoration: BoxDecoration(
                       color: isDark
-                          ? const Color(0xFF111318).withValues(alpha: 0.88)
-                          : Colors.white.withValues(alpha: 0.90),
-                      borderRadius: BorderRadius.circular(24),
+                          ? const Color(0xFF111318).withValues(alpha: 0.92)
+                          : Colors.white.withValues(alpha: 0.94),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusModal),
                       border: Border.all(
                         color: isDark
                             ? Colors.white.withValues(alpha: 0.12)
-                            : Colors.black.withValues(alpha: 0.08),
+                            : AppTheme.borderLight,
+                        width: 1.0,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.5 : 0.14),
-                          blurRadius: 32,
-                          offset: const Offset(0, 12),
-                        ),
-                      ],
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -82,12 +79,11 @@ Future<bool> showLeaveRoomConfirmDialog(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text(
+                                  Text(
                                     'Leave this room?',
-                                    style: TextStyle(
+                                    style: AppTheme.headingStyle(
+                                      ctx,
                                       fontSize: 17,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: -0.3,
                                     ),
                                   ),
                                   Text(
@@ -170,11 +166,12 @@ Future<bool> showLeaveRoomConfirmDialog(
       );
     },
     transitionBuilder: (ctx, anim, _, child) {
-      final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+      final curved =
+          CurvedAnimation(parent: anim, curve: AppTheme.snappyCurve);
       return FadeTransition(
         opacity: curved,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
           child: child,
         ),
       );

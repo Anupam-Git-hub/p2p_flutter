@@ -62,15 +62,18 @@ class _P2pRoomAppState extends State<P2pRoomApp> {
           darkTheme: AppTheme.dark(preset: _controller.accentPreset),
           themeMode: _controller.darkMode ? ThemeMode.dark : ThemeMode.light,
           home: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
+            duration: AppTheme.motionDuration(
+              context,
+              const Duration(milliseconds: 200),
+            ),
+            switchInCurve: AppTheme.snappyCurve,
+            switchOutCurve: AppTheme.snappyCurve,
             transitionBuilder: (child, anim) {
               return FadeTransition(
                 opacity: anim,
                 child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.975, end: 1.0).animate(
-                    CurvedAnimation(parent: anim, curve: Curves.easeOutCubic),
+                  scale: Tween<double>(begin: 0.98, end: 1.0).animate(
+                    CurvedAnimation(parent: anim, curve: AppTheme.snappyCurve),
                   ),
                   child: child,
                 ),

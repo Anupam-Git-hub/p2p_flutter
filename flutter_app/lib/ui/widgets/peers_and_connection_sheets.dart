@@ -123,14 +123,10 @@ class _ConnectedPeersSheet extends StatelessWidget {
                   const _SheetHandle(),
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Connected peers',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                          ),
+                          style: AppTheme.headingStyle(ctx, fontSize: 18),
                         ),
                       ),
                       Container(
@@ -624,14 +620,10 @@ class _ConnectionMethodsSheet extends StatelessWidget {
                   const _SheetHandle(),
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Connection',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                          ),
+                          style: AppTheme.headingStyle(ctx, fontSize: 18),
                         ),
                       ),
                       IconButton(
@@ -861,7 +853,7 @@ class _ConnectionMethodsSheet extends StatelessWidget {
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                         color: active
                             ? AppTheme.accent.withValues(alpha: 0.08)
                             : Theme.of(ctx).cardTheme.color,

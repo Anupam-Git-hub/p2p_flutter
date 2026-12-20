@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
+import '../theme/app_theme.dart';
 
 class GameTab extends StatelessWidget {
   final AppController controller;
@@ -206,7 +207,7 @@ class GameTab extends StatelessWidget {
                         : '${g.opponentName ?? 'Opponent'}\'s turn (${g.turn})')
                     : 'Turn: ${g.turn}')
                 : (g.winner == 'draw' ? 'Round Draw!' : 'Winner: ${g.winner}!'),
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            style: AppTheme.headingStyle(context, fontSize: 17.5),
           ),
         ),
         const SizedBox(height: 14),
@@ -250,7 +251,11 @@ class GameTab extends StatelessWidget {
                       ),
                       child: Center(
                         child: AnimatedOpacity(
-                          duration: const Duration(milliseconds: 220),
+                          duration: AppTheme.motionDuration(
+                            context,
+                            AppTheme.snappyDuration,
+                          ),
+                          curve: AppTheme.snappyCurve,
                           opacity: isFading ? 0.38 : 1.0,
                           child: Text(
                             mark ?? '',
@@ -313,13 +318,22 @@ class _ScoreChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
-      child: Text(
-        '$label  $count',
-        style: const TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          fontFeatures: [FontFeature.tabularFigures()],
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label  ',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          Text(
+            '$count',
+            style: AppTheme.monoStyle(
+              context,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -361,14 +375,14 @@ class _GamePill extends StatelessWidget {
 
     return Material(
       color: bg,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
             border: Border.all(color: border),
           ),
           child: Row(

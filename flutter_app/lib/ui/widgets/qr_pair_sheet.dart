@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
 import '../../services/crypto_service.dart';
+import '../theme/app_theme.dart';
 
 class QrPairSheet extends StatefulWidget {
   final AppController controller;
@@ -163,10 +164,10 @@ class _QrPairSheetState extends State<QrPairSheet> {
               children: [
                 const Icon(Icons.qr_code_2, size: 24),
                 const SizedBox(width: 10),
-                const Expanded(
+                Expanded(
                   child: Text(
                     'Manual QR / Code Pairing (No Server)',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    style: AppTheme.headingStyle(context, fontSize: 17),
                   ),
                 ),
                 IconButton(
@@ -205,7 +206,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
               SizedBox(
                 height: 240,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                   child: MobileScanner(
                     onDetect: (capture) {
                       if (_busy || !_scanning) return;
@@ -225,7 +226,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     border: Border.all(color: Theme.of(context).dividerColor),
                   ),
                   child: QrImageView(
@@ -249,6 +250,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
             TextField(
               controller: _pasteCtrl,
               maxLines: 3,
+              style: AppTheme.monoStyle(context, fontSize: 12.5),
               decoration: const InputDecoration(
                 labelText: 'Paste Offer or Answer code / URL',
                 hintText: 'z.eJw... or #offer=z...',

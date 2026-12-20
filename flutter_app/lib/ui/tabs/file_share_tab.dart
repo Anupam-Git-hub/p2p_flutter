@@ -93,7 +93,7 @@ class _FileShareTabState extends State<FileShareTab> {
       children: [
         // Glassy Transport Banner
         GlassSurface(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
           padding: const EdgeInsets.all(14),
           tint: (isNearby ? AppTheme.info : AppTheme.accent)
               .withValues(alpha: 0.09),
@@ -158,14 +158,20 @@ class _FileShareTabState extends State<FileShareTab> {
                     children: [
                       const Icon(Icons.radar, size: 18),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Nearby Devices (Bluetooth / Wi-Fi / Hotspot)',
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                          style: AppTheme.headingStyle(context, fontSize: 14.5),
                         ),
                       ),
-                      Text('${nearbyDevices.length} found',
-                          style: Theme.of(context).textTheme.bodySmall),
+                      Text(
+                        '${nearbyDevices.length} found',
+                        style: AppTheme.monoStyle(
+                          context,
+                          fontSize: 11.5,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -215,9 +221,9 @@ class _FileShareTabState extends State<FileShareTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
+                Text(
                   'Send Any File (Photos, Videos, APKs, ZIPs — Any Size)',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  style: AppTheme.headingStyle(context, fontSize: 15),
                 ),
                 const SizedBox(height: 10),
                 if (c.peers.isNotEmpty)
@@ -317,9 +323,9 @@ class _FileShareTabState extends State<FileShareTab> {
         // Live Transfers Queue
         if (transferList.isNotEmpty) ...[
           const SizedBox(height: 16),
-          const Text(
+          Text(
             'Active & Recent Transfers',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+            style: AppTheme.headingStyle(context, fontSize: 15),
           ),
           const SizedBox(height: 8),
           ...transferList.map((t) => Card(
@@ -359,7 +365,13 @@ class _FileShareTabState extends State<FileShareTab> {
                               '${AppTheme.formatBytes(t.transferredBytes)} / ${AppTheme.formatBytes(t.totalBytes)}'
                               '${t.speedBps > 0 ? ' · ${AppTheme.formatBytes(t.speedBps.round())}/s' : ''}'
                               '${t.eta != null ? ' · ~${t.eta!.inSeconds}s' : ''}',
-                              style: Theme.of(context).textTheme.bodySmall,
+                              style: AppTheme.monoStyle(
+                                context,
+                                fontSize: 11.5,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
                             ),
                           ),
                           if (t.status == TransferStatus.completed &&
@@ -389,9 +401,9 @@ class _FileShareTabState extends State<FileShareTab> {
         // Received Files Vault
         if (c.receivedFilePaths.isNotEmpty) ...[
           const SizedBox(height: 16),
-          const Text(
+          Text(
             'Received Files on Device',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+            style: AppTheme.headingStyle(context, fontSize: 15),
           ),
           const SizedBox(height: 8),
           ...c.receivedFilePaths.take(12).map((fp) {

@@ -55,11 +55,19 @@ class _ChatTabState extends State<ChatTab> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollCtrl.hasClients) return;
-      _scrollCtrl.animateTo(
-        _scrollCtrl.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+      final dur = AppTheme.motionDuration(
+        context,
+        const Duration(milliseconds: 190),
       );
+      if (dur == Duration.zero) {
+        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      } else {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: dur,
+          curve: AppTheme.snappyCurve,
+        );
+      }
     });
   }
 
@@ -237,11 +245,13 @@ class _ChatTabState extends State<ChatTab> {
                   itemCount: threadMsgs.length,
                   itemBuilder: (ctx, i) {
                     final m = threadMsgs[i];
-                    return Align(
-                      alignment: m.isSelf
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Container(
+                    return _MessageEntrance(
+                      key: ValueKey<String>('msg:${m.id}'),
+                      child: Align(
+                        alignment: m.isSelf
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
                         margin: const EdgeInsets.only(bottom: 10),
                         padding: const EdgeInsets.all(12),
                         constraints: BoxConstraints(
@@ -300,7 +310,8 @@ class _ChatTabState extends State<ChatTab> {
                                     m.timestamp,
                                     MediaQuery.of(context).alwaysUse24HourFormat,
                                   ),
-                                  style: TextStyle(
+                                  style: AppTheme.monoStyle(
+                                    context,
                                     fontSize: 10,
                                     fontWeight: FontWeight.w500,
                                     color: subtleText,
@@ -372,6 +383,7 @@ class _ChatTabState extends State<ChatTab> {
                           ],
                         ),
                       ),
+                    ),
                     );
                   },
                 ),
@@ -379,8 +391,8 @@ class _ChatTabState extends State<ChatTab> {
 
         // Incoming large file offers (>10 MB) & live/waiting transfers right in chat box
         AnimatedSize(
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutCubic,
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
           child: (threadOffers.isEmpty && threadTransfers.isEmpty)
               ? const SizedBox.shrink()
               : Padding(
@@ -400,19 +412,11 @@ class _ChatTabState extends State<ChatTab> {
                             color: isDark
                                 ? const Color(0xFF14171E)
                                 : Colors.white,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                             border: Border.all(
                               color: AppTheme.accent.withValues(alpha: 0.45),
+                              width: 1.0,
                             ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(
-                                  alpha: isDark ? 0.25 : 0.05,
-                                ),
-                                blurRadius: 12,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
                           ),
                           child: Row(
                             children: [
@@ -514,7 +518,7 @@ class _ChatTabState extends State<ChatTab> {
                             color: isDark
                                 ? const Color(0xFF14171E)
                                 : Colors.white,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                             border: Border.all(
                               color: isFailed
                                   ? AppTheme.danger.withValues(alpha: 0.45)
@@ -590,12 +594,16 @@ class _ChatTabState extends State<ChatTab> {
                                         : '${AppTheme.formatBytes(t.transferredBytes)} / ${AppTheme.formatBytes(t.totalBytes)}'
                                             '${t.speedBps > 0 ? ' · ${AppTheme.formatBytes(t.speedBps.round())}/s' : ''}'
                                             '${t.eta != null ? ' · ~${t.eta!.inSeconds}s' : ''}'),
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: isFailed
-                                      ? AppTheme.danger
-                                      : subtleText,
-                                ),
+                                style: isFailed
+                                    ? TextStyle(
+                                        fontSize: 11,
+                                        color: AppTheme.danger,
+                                      )
+                                    : AppTheme.monoStyle(
+                                        context,
+                                        fontSize: 11,
+                                        color: subtleText,
+                                      ),
                               ),
                             ],
                           ),
@@ -607,8 +615,8 @@ class _ChatTabState extends State<ChatTab> {
         ),
 
         AnimatedSize(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
           child: typingNames.isEmpty
               ? const SizedBox.shrink()
               : Container(
@@ -625,8 +633,8 @@ class _ChatTabState extends State<ChatTab> {
         ),
 
         AnimatedSize(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
           child: !_showEmojis
               ? const SizedBox.shrink()
               : Container(
@@ -669,7 +677,8 @@ class _ChatTabState extends State<ChatTab> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
             child: GlassSurface(
-              borderRadius: BorderRadius.circular(20),
+              blur: 12,
+              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
               padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
               child: Row(
                 children: [
@@ -804,14 +813,14 @@ class _ThreadPill extends StatelessWidget {
 
     return Material(
       color: bg,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
       child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
         onTap: onTap,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
             border: Border.all(color: border, width: hasAlert && !selected ? 1.4 : 1),
           ),
           child: Row(
@@ -851,6 +860,33 @@ class _ThreadPill extends StatelessWidget {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageEntrance extends StatelessWidget {
+  final Widget child;
+  const _MessageEntrance({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final dur = AppTheme.motionDuration(
+      context,
+      const Duration(milliseconds: 180),
+    );
+    if (dur == Duration.zero) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: dur,
+      curve: AppTheme.snappyCurve,
+      child: child,
+      builder: (_, t, ch) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1.0 - t) * 8),
+          child: ch,
         ),
       ),
     );

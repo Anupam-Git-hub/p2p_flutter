@@ -158,10 +158,10 @@ class RoomShellScreen extends StatelessWidget {
                                     ? 'Nearby Share'
                                     : c.roomName,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: -0.3,
+                                style: AppTheme.headingStyle(
+                                  context,
+                                  fontSize: 15.5,
+                                  letterSpacing: -0.35,
                                 ),
                               ),
                             ),
@@ -267,7 +267,8 @@ class RoomShellScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: GlassSurface(
-                    borderRadius: BorderRadius.circular(14),
+                    blur: 12,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 9,
@@ -299,7 +300,8 @@ class RoomShellScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: GlassSurface(
-                    borderRadius: BorderRadius.circular(16),
+                    blur: 12,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 10,
@@ -344,7 +346,8 @@ class RoomShellScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: GlassSurface(
-                    borderRadius: BorderRadius.circular(16),
+                    blur: 12,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 10,
@@ -389,7 +392,8 @@ class RoomShellScreen extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: GlassSurface(
-                    borderRadius: BorderRadius.circular(12),
+                    blur: 12,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 7,
@@ -417,19 +421,22 @@ class RoomShellScreen extends StatelessWidget {
               Expanded(
                 child: RepaintBoundary(
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
+                    duration: AppTheme.motionDuration(
+                      context,
+                      const Duration(milliseconds: 190),
+                    ),
+                    switchInCurve: AppTheme.snappyCurve,
+                    switchOutCurve: AppTheme.snappyCurve,
                     transitionBuilder: (child, anim) => FadeTransition(
                       opacity: anim,
                       child: SlideTransition(
                         position: Tween<Offset>(
-                          begin: const Offset(0, 0.025),
+                          begin: const Offset(0, 0.02),
                           end: Offset.zero,
                         ).animate(
                           CurvedAnimation(
                             parent: anim,
-                            curve: Curves.easeOutCubic,
+                            curve: AppTheme.snappyCurve,
                           ),
                         ),
                         child: child,
@@ -626,13 +633,9 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
                 ),
               ),
             ),
-            const Text(
+            Text(
               'Share Room Link (Web + App)',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.3,
-              ),
+              style: AppTheme.headingStyle(context, fontSize: 17.5),
             ),
             const SizedBox(height: 5),
             Text(

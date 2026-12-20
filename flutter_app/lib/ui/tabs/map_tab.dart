@@ -125,7 +125,8 @@ class _MapTabState extends State<MapTab> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
           child: GlassSurface(
-            borderRadius: BorderRadius.circular(16),
+            blur: 12,
+            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -279,18 +280,8 @@ class _MapTabState extends State<MapTab> {
                                       border: isSelected
                                           ? Border.all(
                                               color: Colors.white,
-                                              width: 1.6,
+                                              width: 1.5,
                                             )
-                                          : null,
-                                      boxShadow: isSelected
-                                          ? [
-                                              BoxShadow(
-                                                color: Colors.black
-                                                    .withValues(alpha: 0.28),
-                                                blurRadius: 8,
-                                                offset: const Offset(0, 2),
-                                              ),
-                                            ]
                                           : null,
                                     ),
                                     child: Text(
@@ -324,13 +315,14 @@ class _MapTabState extends State<MapTab> {
                 right: 12,
                 bottom: 14,
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  switchInCurve: Curves.easeOutCubic,
+                  duration: AppTheme.motionDuration(context),
+                  switchInCurve: AppTheme.snappyCurve,
+                  switchOutCurve: AppTheme.snappyCurve,
                   transitionBuilder: (child, anim) => FadeTransition(
                     opacity: anim,
                     child: SlideTransition(
                       position: Tween<Offset>(
-                        begin: const Offset(0, 0.14),
+                        begin: const Offset(0, 0.08),
                         end: Offset.zero,
                       ).animate(anim),
                       child: child,
@@ -343,7 +335,10 @@ class _MapTabState extends State<MapTab> {
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 420),
                             child: GlassSurface(
-                              borderRadius: BorderRadius.circular(18),
+                              blur: 12,
+                              borderRadius: BorderRadius.circular(
+                                AppTheme.radiusCard,
+                              ),
                               padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,

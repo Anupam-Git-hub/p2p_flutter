@@ -35,13 +35,9 @@ class _AppearanceSheetBody extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               'Appearance',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.3,
-              ),
+              style: AppTheme.headingStyle(context, fontSize: 18),
             ),
             const SizedBox(height: 4),
             Text(
@@ -96,16 +92,18 @@ class _AppearanceSheetBody extends StatelessWidget {
               children: AccentPreset.values.map((preset) {
                 final selected = preset == active;
                 return InkWell(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusControl),
                   onTap: () => controller.setAccentPreset(preset),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
+                    duration: AppTheme.motionDuration(context),
+                    curve: AppTheme.snappyCurve,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 9,
                     ),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius:
+                          BorderRadius.circular(AppTheme.radiusControl),
                       color: selected
                           ? preset.color.withValues(alpha: isDark ? 0.18 : 0.12)
                           : (isDark
@@ -160,7 +158,7 @@ class _AppearanceSheetBody extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                 color: isDark
                     ? const Color(0xFF15181E)
                     : const Color(0xFFF4F4F5),
@@ -252,13 +250,14 @@ class _ModeOptionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration: AppTheme.motionDuration(context),
+        curve: AppTheme.snappyCurve,
         padding: const EdgeInsets.symmetric(vertical: 12),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
           color: selected
               ? accent.withValues(alpha: isDark ? 0.16 : 0.12)
               : (isDark ? const Color(0xFF15181E) : const Color(0xFFF4F4F5)),
