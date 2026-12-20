@@ -20,6 +20,7 @@ class _RtcPeerSession {
   bool isSettingRemoteAnswerPending = false;
   int iceRestartAttempts = 0;
   DateTime? lastIceRestartAt;
+  String? videoSenderId;
   final List<RTCIceCandidate> pendingIce = [];
 
   _RtcPeerSession(this.peerId, this.pc);
@@ -887,11 +888,12 @@ class WebRtcService {
       }
       camMuted = false;
       for (final s in _sessions.values.toList()) {
-        final existing = await _findVideoSender(s.pc);
+        final existing = await _findVideoSender(s);
         if (existing != null) {
           await existing.replaceTrack(track);
         } else {
-          await s.pc.addTrack(track, localStream!);
+          final added = await s.pc.addTrack(track, localStream!);
+          s.videoSenderId = added.senderId;
         }
         await _negotiateWithPeer(s);
       }
@@ -1060,11 +1062,12 @@ class WebRtcService {
 
     for (final s in _sessions.values.toList()) {
       try {
-        final sender = await _findVideoSender(s.pc);
+        final sender = await _findVideoSender(s);
         if (sender != null) {
           await sender.replaceTrack(camMuted ? null : restoreTrack);
         } else if (restoreTrack != null && localStream != null && !camMuted) {
-          await s.pc.addTrack(restoreTrack, localStream!);
+          final added = await s.pc.addTrack(restoreTrack, localStream!);
+          s.videoSenderId = added.senderId;
         }
         await _negotiateWithPeer(s);
       } catch (_) {}
@@ -1095,15 +1098,25 @@ class WebRtcService {
     }
   }
 
-  Future<RTCRtpSender?> _findVideoSender(RTCPeerConnection pc) async {
-    final senders = await pc.getSenders();
+  Future<RTCRtpSender?> _findVideoSender(_RtcPeerSession session) async {
+    final senders = await session.pc.getSenders();
     for (final s in senders) {
-      if (s.track?.kind == 'video') return s;
+      if (s.track?.kind == 'video') {
+        session.videoSenderId = s.senderId;
+        return s;
+      }
+    }
+    if (session.videoSenderId != null) {
+      for (final s in senders) {
+        if (s.senderId == session.videoSenderId) return s;
+      }
     }
     try {
-      final transceivers = await pc.getTransceivers();
+      final transceivers = await session.pc.getTransceivers();
       for (final t in transceivers) {
-        if (t.mediaType == RTCRtpMediaType.RTCRtpMediaTypeVideo) {
+        if (t.sender.track?.kind == 'video' ||
+            t.receiver.track?.kind == 'video') {
+          session.videoSenderId = t.sender.senderId;
           return t.sender;
         }
       }
@@ -1116,11 +1129,12 @@ class WebRtcService {
     MediaStreamTrack videoTrack,
     MediaStream stream,
   ) async {
-    final existingVideo = await _findVideoSender(session.pc);
+    final existingVideo = await _findVideoSender(session);
     if (existingVideo != null) {
       await existingVideo.replaceTrack(videoTrack);
     } else {
-      await session.pc.addTrack(videoTrack, stream);
+      final added = await session.pc.addTrack(videoTrack, stream);
+      session.videoSenderId = added.senderId;
     }
     await _negotiateWithPeer(session);
   }
