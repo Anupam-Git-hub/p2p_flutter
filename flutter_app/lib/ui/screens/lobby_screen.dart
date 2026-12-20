@@ -60,17 +60,16 @@ class _LobbyScreenState extends State<LobbyScreen> {
   void _syncFromController() {
     if (!mounted) return;
     final c = widget.controller;
-    if (c.invitePrefilledFromLink) {
-      setState(() {
-        _selectedMode = c.signalingMode;
-        if (c.roomName.isNotEmpty && _roomCtrl.text != c.roomName) {
-          _roomCtrl.text = c.roomName;
-        }
-        if (_passCtrl.text != c.passphrase) {
-          _passCtrl.text = c.passphrase;
-        }
-      });
-    }
+    if (!c.invitePrefilledFromLink) return;
+    final modeChanged = _selectedMode != c.signalingMode;
+    final roomChanged = c.roomName.isNotEmpty && _roomCtrl.text != c.roomName;
+    final passChanged = _passCtrl.text != c.passphrase;
+    if (!modeChanged && !roomChanged && !passChanged) return;
+    setState(() {
+      _selectedMode = c.signalingMode;
+      if (roomChanged) _roomCtrl.text = c.roomName;
+      if (passChanged) _passCtrl.text = c.passphrase;
+    });
   }
 
   @override

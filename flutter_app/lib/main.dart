@@ -44,6 +44,12 @@ class _P2pRoomAppState extends State<P2pRoomApp> {
   final AppController _controller = AppController();
 
   @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: _controller,

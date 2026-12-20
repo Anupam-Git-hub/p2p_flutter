@@ -326,6 +326,16 @@ class AppController extends ChangeNotifier {
       notifyListeners();
     };
 
+    webrtc.onScreenShareEnded = () {
+      unawaited(_setMediaProjectionForeground(false));
+      webrtc.broadcastChatJson({
+        'type': 'media-state',
+        ..._localMediaStatePayload(),
+      });
+      showToast('Screen sharing stopped.');
+      notifyListeners();
+    };
+
     webrtc.onChatChannelJson = (peerId, msg) {
       _handlePeerAppMessage(peerId, msg);
     };
@@ -680,12 +690,38 @@ class AppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _setMediaProjectionForeground(bool active) async {
+    try {
+      await _nativeChannel.invokeMethod('setMediaProjectionForeground', {
+        'active': active,
+        'title': 'P2P Room: $roomName',
+        'body': signalingMode == SignalingMode.nearby
+            ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
+            : 'Encrypted P2P session active',
+      });
+    } catch (_) {}
+  }
+
   Future<bool> enterAndroidPip() async {
     try {
       return await _nativeChannel.invokeMethod<bool>('enterPip') ?? false;
     } catch (_) {
       return false;
     }
+  }
+
+  @override
+  void dispose() {
+    _callRingTimer?.cancel();
+    _locationTimer?.cancel();
+    for (final threadMap in _typingMap.values) {
+      for (final entry in threadMap.values) {
+        entry.timer.cancel();
+      }
+    }
+    _typingMap.clear();
+    unawaited(_recorder.dispose());
+    super.dispose();
   }
 
   // =========================================================================
@@ -988,7 +1024,12 @@ class AppController extends ChangeNotifier {
       return;
     }
 
-    await webrtc.startLocalMedia(video: video, quality: videoQuality);
+    try {
+      await webrtc.startLocalMedia(video: video, quality: videoQuality);
+    } catch (e) {
+      showToast('Could not start camera/microphone: $e');
+      return;
+    }
     inCall = true;
     callWithVideo = video;
     callStartedAt = DateTime.now();
@@ -1016,7 +1057,13 @@ class AppController extends ChangeNotifier {
       if (inv.video) Permission.camera,
     ].request();
 
-    await webrtc.startLocalMedia(video: inv.video, quality: videoQuality);
+    try {
+      await webrtc.startLocalMedia(video: inv.video, quality: videoQuality);
+    } catch (e) {
+      showToast('Could not access microphone/camera: $e');
+      notifyListeners();
+      return;
+    }
     inCall = true;
     callWithVideo = inv.video;
     callStartedAt = DateTime.now();
@@ -1062,7 +1109,11 @@ class AppController extends ChangeNotifier {
       p.camMuted = false;
       p.screenSharing = false;
     }
+    final wasSharing = webrtc.isScreenSharing;
     await webrtc.stopLocalMedia();
+    if (wasSharing) {
+      unawaited(_setMediaProjectionForeground(false));
+    }
     notifyListeners();
   }
 
@@ -1094,7 +1145,20 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> toggleScreenShare() async {
-    await webrtc.toggleScreenShare();
+    final wasSharing = webrtc.isScreenSharing;
+    if (!wasSharing && Platform.isAndroid) {
+      // Request notification permission so Android 13+/14+ can display the projection notification.
+      try {
+        await Permission.notification.request();
+      } catch (_) {}
+    }
+    final active = await webrtc.toggleScreenShare(
+      onPermissionGrantedBeforeCapture: () => _setMediaProjectionForeground(true),
+      onCaptureStopped: () => _setMediaProjectionForeground(false),
+    );
+    if (!wasSharing && !active) {
+      showToast('Screen sharing was cancelled or unavailable on this device.');
+    }
     webrtc.broadcastChatJson({
       'type': 'media-state',
       ..._localMediaStatePayload(),
@@ -1557,27 +1621,37 @@ class AppController extends ChangeNotifier {
         break;
 
       case 'file-bin-start':
-        final tid = msg['transferId'] as String? ?? '';
+        final tid = (msg['transferId'] as String? ?? '').trim();
         final size = (msg['size'] as num?)?.toInt() ?? 0;
+        if (tid.isEmpty || size < 0) break;
         final fileName = (msg['fileName'] as String?) ?? 'file';
         final mimeType =
             (msg['mimeType'] as String?) ?? 'application/octet-stream';
         final thread = msg['scope'] == 'dm' ? peerId : 'room';
-        final streamId = await webrtc.prepareIncomingFileStream(
-          peerId: peerId,
-          transferId: tid,
-          fileName: fileName,
-          mimeType: mimeType,
-          thread: thread,
-          totalBytes: size,
-          inline: true,
-        );
-        webrtc.sendChatJson(peerId, {
-          'type': 'file-bin-ready',
-          'transferId': tid,
-          'streamId': streamId,
-          'window': WebRtcService.maxUnackedWindow,
-        });
+        try {
+          final streamId = await webrtc.prepareIncomingFileStream(
+            peerId: peerId,
+            transferId: tid,
+            fileName: fileName,
+            mimeType: mimeType,
+            thread: thread,
+            totalBytes: size,
+            inline: true,
+          );
+          webrtc.sendChatJson(peerId, {
+            'type': 'file-bin-ready',
+            'transferId': tid,
+            'streamId': streamId,
+            'window': WebRtcService.maxUnackedWindow,
+          });
+        } catch (_) {
+          webrtc.sendChatJson(peerId, {
+            'type': 'file-cancel',
+            'transferId': tid,
+            'role': 'receiver',
+            'reason': 'Could not open file on device',
+          });
+        }
         break;
 
       case 'file-offer':

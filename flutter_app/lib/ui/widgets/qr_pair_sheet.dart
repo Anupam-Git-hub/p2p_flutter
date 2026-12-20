@@ -45,21 +45,29 @@ class _QrPairSheetState extends State<QrPairSheet> {
       _busy = true;
       _status = 'Gathering ICE candidates...';
     });
-    final targetId = 'manual_${const Uuid().v4().substring(0, 6)}';
-    _pendingPeerId = targetId;
-    final sdp = await widget.controller.webrtc.createManualOffer(targetId);
-    final packed = CryptoService.encodeManualSignal({
-      't': 'o',
-      'i': widget.controller.myPeerId,
-      'n': widget.controller.displayName,
-      's': sdp['sdp'],
-    });
-    if (!mounted) return;
-    setState(() {
-      _generatedCode = packed;
-      _busy = false;
-      _status = 'Share this QR or code with your peer, then scan/paste their Answer.';
-    });
+    try {
+      final targetId = 'manual_${const Uuid().v4().substring(0, 6)}';
+      _pendingPeerId = targetId;
+      final sdp = await widget.controller.webrtc.createManualOffer(targetId);
+      final packed = CryptoService.encodeManualSignal({
+        't': 'o',
+        'i': widget.controller.myPeerId,
+        'n': widget.controller.displayName,
+        's': sdp['sdp'],
+      });
+      if (!mounted) return;
+      setState(() {
+        _generatedCode = packed;
+        _busy = false;
+        _status = 'Share this QR or code with your peer, then scan/paste their Answer.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = 'Could not create offer QR: $e';
+      });
+    }
   }
 
   Future<void> _processPastedOrScanned(String raw) async {
@@ -73,55 +81,67 @@ class _QrPairSheetState extends State<QrPairSheet> {
     final peerId = (parsed['i'] as String?) ?? 'manual_peer';
     final name = (parsed['n'] as String?) ?? 'Manual Peer';
     final sdpText = parsed['s'] as String?;
-    if (sdpText == null) return;
+    if (sdpText == null) {
+      setState(() => _status = 'Code is missing SDP data.');
+      return;
+    }
 
     setState(() {
       _busy = true;
       _scanning = false;
     });
 
-    if (type == 'o') {
-      widget.controller.peers[peerId] = PeerInfo(
-        id: peerId,
-        name: name,
-        via: {'Manual QR'},
-        transport: PeerTransportType.webrtcInternet,
-      );
-      final answerSdp = await widget.controller.webrtc
-          .acceptManualOfferAndCreateAnswer(peerId, {'sdp': sdpText, 'type': 'offer'});
-      final packedAnswer = CryptoService.encodeManualSignal({
-        't': 'a',
-        'i': widget.controller.myPeerId,
-        'n': widget.controller.displayName,
-        's': answerSdp['sdp'],
-      });
-      if (!mounted) return;
-      setState(() {
-        _generatedCode = packedAnswer;
-        _busy = false;
-        _status = 'Answer generated! Have the initiator scan or paste this Answer.';
-      });
-    } else if (type == 'a') {
-      final targetId = _pendingPeerId ?? peerId;
-      widget.controller.peers[targetId] = PeerInfo(
-        id: targetId,
-        name: name,
-        via: {'Manual QR'},
-      );
-      await widget.controller.webrtc.applyManualAnswer(
-        targetId,
-        {'sdp': sdpText, 'type': 'answer'},
-      );
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _status = 'Answer applied! P2P connection opening...';
-      });
-    } else {
+    try {
+      if (type == 'o') {
+        widget.controller.peers[peerId] = PeerInfo(
+          id: peerId,
+          name: name,
+          via: {'Manual QR'},
+          transport: PeerTransportType.webrtcInternet,
+        );
+        final answerSdp = await widget.controller.webrtc
+            .acceptManualOfferAndCreateAnswer(peerId, {'sdp': sdpText, 'type': 'offer'});
+        final packedAnswer = CryptoService.encodeManualSignal({
+          't': 'a',
+          'i': widget.controller.myPeerId,
+          'n': widget.controller.displayName,
+          's': answerSdp['sdp'],
+        });
+        if (!mounted) return;
+        setState(() {
+          _generatedCode = packedAnswer;
+          _busy = false;
+          _status = 'Answer generated! Have the initiator scan or paste this Answer.';
+        });
+      } else if (type == 'a') {
+        final targetId = _pendingPeerId ?? peerId;
+        widget.controller.peers[targetId] = PeerInfo(
+          id: targetId,
+          name: name,
+          via: {'Manual QR'},
+        );
+        await widget.controller.webrtc.applyManualAnswer(
+          targetId,
+          {'sdp': sdpText, 'type': 'answer'},
+        );
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _status = 'Answer applied! P2P connection opening...';
+        });
+      } else {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _status = 'Unrecognized QR signal format.';
+          });
+        }
+      }
+    } catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _status = 'Unrecognized QR signal format.';
+          _status = 'Could not apply code: $e';
         });
       }
     }

@@ -27,6 +27,7 @@ class P2pForegroundService : Service() {
             createChannel()
             val title = intent?.getStringExtra("title") ?: "P2P Room Active"
             val body = intent?.getStringExtra("body") ?: "Connected for chat, calls & file transfer"
+            val wantsMediaProjection = intent?.getBooleanExtra("mediaProjection", false) ?: false
 
             val launchIntent = Intent(this, MainActivity::class.java).apply {
                 this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -39,8 +40,10 @@ class P2pForegroundService : Service() {
             )
 
             val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(title)
-                .setContentText(body)
+                .setContentTitle(if (wantsMediaProjection) "Sharing screen · P2P Room" else title)
+                .setContentText(
+                    if (wantsMediaProjection) "Screen share active in your encrypted P2P call" else body
+                )
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -48,7 +51,7 @@ class P2pForegroundService : Service() {
                 .build()
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                var baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val hasMic = ContextCompat.checkSelfPermission(
                         this,
@@ -59,13 +62,34 @@ class P2pForegroundService : Service() {
                         Manifest.permission.ACCESS_FINE_LOCATION
                     ) == PackageManager.PERMISSION_GRANTED
                     if (hasMic) {
-                        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     }
                     if (hasLoc) {
-                        type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                        baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                     }
                 }
-                startForeground(NOTIFICATION_ID, notification, type)
+                if (wantsMediaProjection) {
+                    try {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        )
+                    } catch (_: Throwable) {
+                        // Fallback if OEM/OS rejects combining or promoting FGS types
+                        try {
+                            startForeground(
+                                NOTIFICATION_ID,
+                                notification,
+                                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                            )
+                        } catch (_: Throwable) {
+                            startForeground(NOTIFICATION_ID, notification, baseType)
+                        }
+                    }
+                } else {
+                    startForeground(NOTIFICATION_ID, notification, baseType)
+                }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }

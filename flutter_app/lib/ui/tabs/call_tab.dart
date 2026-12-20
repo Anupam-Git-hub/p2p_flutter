@@ -22,6 +22,8 @@ class _CallTabState extends State<CallTab> {
   bool _speakerOn = true;
   bool _mirrorLocal = true;
   bool _spotlightMode = true;
+  bool _defaultFitAll = false;
+  final Map<String, bool> _tileFitContain = {};
   bool _localInitialized = false;
   bool _disposed = false;
 
@@ -201,10 +203,75 @@ class _CallTabState extends State<CallTab> {
 
   bool _peerHasVideo(String peerId) {
     final p = widget.controller.peers[peerId];
-    if (p?.camMuted == true && p?.screenSharing != true) return false;
     final stream = widget.controller.webrtc.remoteStreams[peerId];
     if (stream == null) return false;
-    return stream.getVideoTracks().isNotEmpty;
+    final tracks = stream.getVideoTracks();
+    if (tracks.isEmpty) return false;
+    if (p?.screenSharing == true) return true;
+    // Allow live remote video track to show if peer didn't explicitly mute cam
+    // (or if track itself is active and wider than tall, e.g. laptop screen share).
+    if (p?.camMuted == true) {
+      final r = _remoteRenderers[peerId];
+      final v = r?.value;
+      if (v != null && v.width > v.height * 1.18) return true;
+      return false;
+    }
+    return true;
+  }
+
+  bool _shouldUseContain({
+    required String id,
+    required bool isLocal,
+    required bool screenSharing,
+    required RTCVideoValue? videoValue,
+  }) {
+    final override = _tileFitContain[id];
+    if (override != null) return override;
+    if (screenSharing) return true;
+    if (_defaultFitAll) return true;
+    // Automatically show full frame for wide landscape remote feeds (e.g. laptop screen shares)
+    if (!isLocal &&
+        videoValue != null &&
+        videoValue.height > 0 &&
+        videoValue.width > videoValue.height * 1.18) {
+      return true;
+    }
+    return false;
+  }
+
+  void _openFullscreenViewer({
+    required String id,
+    required String label,
+    required RTCVideoRenderer renderer,
+    required bool mirror,
+    required bool isLocal,
+    required bool screenSharing,
+  }) {
+    final initialContain = _shouldUseContain(
+      id: id,
+      isLocal: isLocal,
+      screenSharing: screenSharing,
+      videoValue: renderer.value,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _FullscreenVideoViewer(
+          controller: widget.controller,
+          streamPeerId: isLocal ? null : id,
+          label: label,
+          renderer: renderer,
+          mirror: mirror && !screenSharing,
+          screenSharing: screenSharing,
+          initialContain: initialContain,
+          onFitChanged: (useContain) {
+            if (mounted && !_disposed) {
+              setState(() => _tileFitContain[id] = useContain);
+            }
+          },
+        ),
+      ),
+    );
   }
 
   Widget _buildVideoTile({
@@ -223,6 +290,7 @@ class _CallTabState extends State<CallTab> {
     VoidCallback? onDoubleTap,
   }) {
     final radius = BorderRadius.circular(isCompact ? 16 : 20);
+    final isLocal = id == _localTileId;
 
     return GestureDetector(
       onTap: onTap,
@@ -254,12 +322,23 @@ class _CallTabState extends State<CallTab> {
             children: [
               if (showVideo && renderer != null)
                 RepaintBoundary(
-                  child: RTCVideoView(
-                    renderer,
-                    mirror: mirror && !screenSharing,
-                    objectFit: screenSharing
-                        ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
-                        : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  child: ValueListenableBuilder<RTCVideoValue>(
+                    valueListenable: renderer,
+                    builder: (_, videoVal, __) {
+                      final useContain = _shouldUseContain(
+                        id: id,
+                        isLocal: isLocal,
+                        screenSharing: screenSharing,
+                        videoValue: videoVal,
+                      );
+                      return RTCVideoView(
+                        renderer,
+                        mirror: mirror && !screenSharing,
+                        objectFit: useContain
+                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      );
+                    },
                   ),
                 )
               else
@@ -313,29 +392,79 @@ class _CallTabState extends State<CallTab> {
                   ),
                 ),
 
-              // Lightweight top-right route/screen pill (no GPU blur pass)
-              if (!isCompact && (screenSharing || badgeText != null))
+              // Lightweight top-right route/screen pill + Fit/Fill & Zoom controls
+              if (!isCompact)
                 Positioned(
                   right: 10,
                   top: 10,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.58),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.14),
-                      ),
-                    ),
-                    child: Text(
-                      screenSharing ? 'Sharing screen' : badgeText!,
-                      style: AppTheme.monoStyle(
-                        context,
-                        fontSize: 10.5,
-                        color: screenSharing ? AppTheme.accent : Colors.white,
-                      ),
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (screenSharing || badgeText != null)
+                        Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.58),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                          ),
+                          child: Text(
+                            screenSharing ? 'Sharing screen' : badgeText!,
+                            style: AppTheme.monoStyle(
+                              context,
+                              fontSize: 10.5,
+                              color: screenSharing
+                                  ? AppTheme.accent
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      if (showVideo && renderer != null) ...[
+                        ValueListenableBuilder<RTCVideoValue>(
+                          valueListenable: renderer,
+                          builder: (_, videoVal, __) {
+                            final usingContain = _shouldUseContain(
+                              id: id,
+                              isLocal: isLocal,
+                              screenSharing: screenSharing,
+                              videoValue: videoVal,
+                            );
+                            return _TileMiniButton(
+                              icon: usingContain
+                                  ? Icons.zoom_out_map_rounded
+                                  : Icons.fit_screen_rounded,
+                              tooltip: usingContain
+                                  ? 'Fill tile (crop)'
+                                  : 'Fit full screen',
+                              onTap: () {
+                                setState(() {
+                                  _tileFitContain[id] = !usingContain;
+                                });
+                              },
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 5),
+                        _TileMiniButton(
+                          icon: Icons.open_in_full_rounded,
+                          tooltip: 'Fullscreen & pinch zoom',
+                          onTap: () => _openFullscreenViewer(
+                            id: id,
+                            label: label,
+                            renderer: renderer,
+                            mirror: mirror,
+                            isLocal: isLocal,
+                            screenSharing: screenSharing,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
 
@@ -594,6 +723,24 @@ class _CallTabState extends State<CallTab> {
                   ),
                   const Spacer(),
                   IconButton(
+                    onPressed: () {
+                      setState(() {
+                        _defaultFitAll = !_defaultFitAll;
+                        _tileFitContain.clear();
+                      });
+                    },
+                    icon: Icon(
+                      _defaultFitAll
+                          ? Icons.fit_screen_rounded
+                          : Icons.aspect_ratio_rounded,
+                      size: 19,
+                      color: _defaultFitAll ? AppTheme.accent : null,
+                    ),
+                    tooltip: _defaultFitAll
+                        ? 'Fit full frame (all tiles)'
+                        : 'Auto fit (full screen shares)',
+                  ),
+                  IconButton(
                     onPressed: () =>
                         setState(() => _spotlightMode = !_spotlightMode),
                     icon: Icon(
@@ -659,6 +806,19 @@ class _CallTabState extends State<CallTab> {
 
               if (!_spotlightMode) {
                 final allIds = [..._tileOrder, _localTileId];
+                final hasWideFeed = _tileOrder.any((pid) {
+                  final p = c.peers[pid];
+                  if (p?.screenSharing == true) return true;
+                  final v = _remoteRenderers[pid]?.value;
+                  return v != null && v.height > 0 && v.width > v.height * 1.18;
+                }) || c.webrtc.isScreenSharing;
+                final isLandscapeScreen = stageW > stageH;
+                final crossAxisCount = allIds.length <= 2
+                    ? (isLandscapeScreen && allIds.length == 2 ? 2 : 1)
+                    : 2;
+                final aspectRatio = allIds.length <= 2
+                    ? (hasWideFeed ? 1.55 : (isLandscapeScreen ? 1.25 : 1.12))
+                    : (hasWideFeed ? 1.18 : 0.85);
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
                   child: Column(
@@ -667,7 +827,7 @@ class _CallTabState extends State<CallTab> {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
                           child: Text(
-                            'Hold & drag tiles to swap positions · Tap a tile to spotlight',
+                            'Hold & drag to swap · Tap Fit/Expand to adjust view',
                             style: Theme.of(context)
                                 .textTheme
                                 .bodySmall
@@ -678,8 +838,8 @@ class _CallTabState extends State<CallTab> {
                         child: GridView.builder(
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: allIds.length <= 2 ? 1 : 2,
-                            childAspectRatio: allIds.length <= 2 ? 1.05 : 0.80,
+                            crossAxisCount: crossAxisCount,
+                            childAspectRatio: aspectRatio,
                             crossAxisSpacing: 10,
                             mainAxisSpacing: 10,
                           ),
@@ -938,7 +1098,9 @@ class _CallTabState extends State<CallTab> {
                           activeLocalVideo ? 'Turn camera off' : 'Turn camera on',
                     ),
                     IconButton.filledTonal(
-                      onPressed: c.webrtc.switchCamera,
+                      onPressed: c.webrtc.isScreenSharing
+                          ? null
+                          : c.webrtc.switchCamera,
                       icon: const Icon(Icons.cameraswitch_rounded),
                       tooltip: 'Switch camera',
                     ),
@@ -956,12 +1118,19 @@ class _CallTabState extends State<CallTab> {
                       tooltip: _speakerOn ? 'Speaker on' : 'Earpiece',
                     ),
                     IconButton.filledTonal(
+                      style: c.webrtc.isScreenSharing
+                          ? IconButton.styleFrom(
+                              backgroundColor: AppTheme.accent,
+                              foregroundColor: Colors.white,
+                            )
+                          : null,
                       onPressed: () =>
                           c.toggleScreenShare().then((_) => _syncStreams()),
                       icon: Icon(
                         c.webrtc.isScreenSharing
                             ? Icons.stop_screen_share_rounded
                             : Icons.screen_share_rounded,
+                        color: c.webrtc.isScreenSharing ? Colors.white : null,
                       ),
                       tooltip: c.webrtc.isScreenSharing
                           ? 'Stop sharing'
@@ -984,6 +1153,231 @@ class _CallTabState extends State<CallTab> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _TileMiniButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _TileMiniButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.60),
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+            ),
+            child: Icon(icon, size: 15, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FullscreenVideoViewer extends StatefulWidget {
+  final AppController controller;
+  final String? streamPeerId;
+  final String label;
+  final RTCVideoRenderer renderer;
+  final bool mirror;
+  final bool screenSharing;
+  final bool initialContain;
+  final ValueChanged<bool> onFitChanged;
+
+  const _FullscreenVideoViewer({
+    required this.controller,
+    required this.streamPeerId,
+    required this.label,
+    required this.renderer,
+    required this.mirror,
+    required this.screenSharing,
+    required this.initialContain,
+    required this.onFitChanged,
+  });
+
+  @override
+  State<_FullscreenVideoViewer> createState() => _FullscreenVideoViewerState();
+}
+
+class _FullscreenVideoViewerState extends State<_FullscreenVideoViewer> {
+  final TransformationController _transformCtrl = TransformationController();
+  late bool _contain;
+
+  @override
+  void initState() {
+    super.initState();
+    _contain = widget.initialContain;
+  }
+
+  @override
+  void dispose() {
+    _transformCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleFit() {
+    setState(() {
+      _contain = !_contain;
+      _transformCtrl.value = Matrix4.identity();
+    });
+    widget.onFitChanged(_contain);
+  }
+
+  void _resetOrZoom() {
+    if (!_transformCtrl.value.isIdentity()) {
+      _transformCtrl.value = Matrix4.identity();
+    } else {
+      _transformCtrl.value = Matrix4.diagonal3Values(2.0, 2.0, 1.0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (ctx, _) {
+        final streamAlive = widget.controller.inCall &&
+            (widget.streamPeerId == null
+                ? (widget.controller.webrtc.isScreenSharing
+                    ? widget.controller.webrtc.screenStream != null
+                    : widget.controller.webrtc.localStream != null)
+                : widget.controller.webrtc.remoteStreams
+                    .containsKey(widget.streamPeerId));
+
+        return Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (streamAlive)
+                  GestureDetector(
+                    onDoubleTap: _resetOrZoom,
+                    child: InteractiveViewer(
+                      transformationController: _transformCtrl,
+                      minScale: 1.0,
+                      maxScale: 4.5,
+                      panEnabled: true,
+                      scaleEnabled: true,
+                      child: SizedBox.expand(
+                        child: RTCVideoView(
+                          widget.renderer,
+                          mirror: widget.mirror,
+                          objectFit: _contain
+                              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain
+                              : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  const Center(
+                    child: Text(
+                      'Video stream ended',
+                      style: TextStyle(color: Colors.white70, fontSize: 15),
+                    ),
+                  ),
+            Positioned(
+              left: 12,
+              right: 12,
+              top: 10,
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.screenSharing) ...[
+                          const Icon(
+                            Icons.screen_share_rounded,
+                            size: 14,
+                            color: AppTheme.accent,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Text(
+                          widget.label,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  _TileMiniButton(
+                    icon: _contain
+                        ? Icons.zoom_out_map_rounded
+                        : Icons.fit_screen_rounded,
+                    tooltip: _contain ? 'Fill screen' : 'Fit full screen',
+                    onTap: _toggleFit,
+                  ),
+                  const SizedBox(width: 8),
+                  _TileMiniButton(
+                    icon: Icons.close_rounded,
+                    tooltip: 'Close fullscreen',
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 14,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.56),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'Pinch to zoom · Drag to pan · Double-tap to reset',
+                    style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
+                ),
+              ),
+            ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -26,42 +26,50 @@ class _FileShareTabState extends State<FileShareTab> {
   String _targetPeerOrRoom = 'room';
 
   Future<void> _pickAnyFiles() async {
-    final res = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (res == null) return;
-    for (final f in res.files) {
-      if (f.path == null) continue;
-      final file = File(f.path!);
-      final size = await file.length();
-      await widget.controller.sendFileToRoomOrPeer(
-        filePath: f.path!,
-        fileName: f.name,
-        mimeType: _guessMime(f.name),
-        totalBytes: size,
-        thread: _targetPeerOrRoom,
-      );
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (res == null) return;
+      for (final f in res.files) {
+        if (f.path == null) continue;
+        final file = File(f.path!);
+        final size = await file.length();
+        await widget.controller.sendFileToRoomOrPeer(
+          filePath: f.path!,
+          fileName: f.name,
+          mimeType: _guessMime(f.name),
+          totalBytes: size,
+          thread: _targetPeerOrRoom,
+        );
+      }
+    } catch (_) {
+      widget.controller.showToast('Could not open selected file(s).');
     }
   }
 
   Future<void> _pickMedia({required bool video}) async {
-    final picker = ImagePicker();
-    final xfile = video
-        ? await picker.pickVideo(source: ImageSource.gallery)
-        : await picker.pickImage(source: ImageSource.gallery);
-    if (xfile == null) return;
-    final size = await xfile.length();
-    await widget.controller.sendFileToRoomOrPeer(
-      filePath: xfile.path,
-      fileName: xfile.name,
-      mimeType: video ? 'video/mp4' : 'image/jpeg',
-      totalBytes: size,
-      thread: _targetPeerOrRoom,
-    );
+    try {
+      final picker = ImagePicker();
+      final xfile = video
+          ? await picker.pickVideo(source: ImageSource.gallery)
+          : await picker.pickImage(source: ImageSource.gallery);
+      if (xfile == null) return;
+      final size = await xfile.length();
+      await widget.controller.sendFileToRoomOrPeer(
+        filePath: xfile.path,
+        fileName: xfile.name,
+        mimeType: video ? 'video/mp4' : 'image/jpeg',
+        totalBytes: size,
+        thread: _targetPeerOrRoom,
+      );
+    } catch (_) {
+      widget.controller.showToast('Could not access gallery item.');
+    }
   }
 
   String _guessMime(String name) {
     final ext = p.extension(name).toLowerCase();
     if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].contains(ext)) {
-      return 'image/${ext.replaceFirst('.', '')}';
+      return 'image/${ext == '.jpg' ? 'jpeg' : ext.replaceFirst('.', '')}';
     }
     if (['.mp4', '.mov', '.mkv', '.webm'].contains(ext)) return 'video/mp4';
     if (['.mp3', '.m4a', '.ogg', '.wav'].contains(ext)) return 'audio/mp4';
@@ -360,11 +368,20 @@ class _FileShareTabState extends State<FileShareTab> {
                               onPressed: () => OpenFilex.open(t.localPath!),
                               child: const Text('Open'),
                             ),
-                          if (t.status == TransferStatus.transferring &&
+                          if ((t.status == TransferStatus.pendingOffer ||
+                                  t.status == TransferStatus.transferring) &&
                               t.direction == TransferDirection.sending)
                             TextButton(
-                              onPressed: () => c.webrtc
-                                  .cancelOutgoingTransfer(t.peerId, t.transferId),
+                              onPressed: () {
+                                if (t.status == TransferStatus.pendingOffer) {
+                                  c.cancelOutgoingFileOffer(t);
+                                } else {
+                                  c.webrtc.cancelOutgoingTransfer(
+                                    t.peerId,
+                                    t.transferId,
+                                  );
+                                }
+                              },
                               child: const Text('Cancel'),
                             ),
                         ],

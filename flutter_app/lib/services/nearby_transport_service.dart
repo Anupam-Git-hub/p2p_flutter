@@ -275,15 +275,19 @@ class NearbyTransportService {
     final raw = jsonEncode(payload);
     final lanWs = _lanSockets[peerId];
     if (lanWs != null && lanWs.readyState == WebSocket.open) {
-      lanWs.add(raw);
+      try {
+        lanWs.add(raw);
+      } catch (_) {}
       return;
     }
     final endpointId = _peerIdToEndpoint[peerId];
     if (endpointId != null) {
-      await _nearby.sendBytesPayload(
-        endpointId,
-        Uint8List.fromList(utf8.encode(raw)),
-      );
+      try {
+        await _nearby.sendBytesPayload(
+          endpointId,
+          Uint8List.fromList(utf8.encode(raw)),
+        );
+      } catch (_) {}
     }
   }
 

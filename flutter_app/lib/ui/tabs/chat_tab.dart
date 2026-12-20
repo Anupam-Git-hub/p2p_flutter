@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
+import 'package:path/path.dart' as p;
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
@@ -26,12 +28,24 @@ class _ChatTabState extends State<ChatTab> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _audioPlayer = AudioPlayer();
+  StreamSubscription<void>? _playerCompleteSub;
   String? _playingId;
   bool _showEmojis = false;
   int _lastMsgCount = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _playerCompleteSub = _audioPlayer.onPlayerComplete.listen((_) {
+      if (mounted && _playingId != null) {
+        setState(() => _playingId = null);
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    _playerCompleteSub?.cancel();
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     _audioPlayer.dispose();
@@ -53,27 +67,45 @@ class _ChatTabState extends State<ChatTab> {
     if (msg.localFilePath == null) return;
     if (_playingId == msg.id) {
       await _audioPlayer.stop();
-      setState(() => _playingId = null);
+      if (mounted) setState(() => _playingId = null);
       return;
     }
-    await _audioPlayer.play(DeviceFileSource(msg.localFilePath!));
-    setState(() => _playingId = msg.id);
-    _audioPlayer.onPlayerComplete.first.then((_) {
-      if (mounted) setState(() => _playingId = null);
-    });
+    try {
+      await _audioPlayer.stop();
+      await _audioPlayer.play(DeviceFileSource(msg.localFilePath!));
+      if (mounted) setState(() => _playingId = msg.id);
+    } catch (_) {
+      widget.controller.showToast('Could not play voice note.');
+    }
+  }
+
+  String _guessMime(String name) {
+    final ext = p.extension(name).toLowerCase();
+    if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].contains(ext)) {
+      return 'image/${ext == '.jpg' ? 'jpeg' : ext.replaceFirst('.', '')}';
+    }
+    if (['.mp4', '.mov', '.mkv', '.webm'].contains(ext)) return 'video/mp4';
+    if (['.mp3', '.m4a', '.ogg', '.wav'].contains(ext)) return 'audio/mp4';
+    if (ext == '.pdf') return 'application/pdf';
+    if (ext == '.apk') return 'application/vnd.android.package-archive';
+    return 'application/octet-stream';
   }
 
   Future<void> _attachFile() async {
-    final res = await FilePicker.platform.pickFiles();
-    final f = res?.files.firstOrNull;
-    if (f?.path == null) return;
-    final size = await File(f!.path!).length();
-    await widget.controller.sendFileToRoomOrPeer(
-      filePath: f.path!,
-      fileName: f.name,
-      mimeType: 'application/octet-stream',
-      totalBytes: size,
-    );
+    try {
+      final res = await FilePicker.platform.pickFiles();
+      final f = res?.files.firstOrNull;
+      if (f?.path == null) return;
+      final size = await File(f!.path!).length();
+      await widget.controller.sendFileToRoomOrPeer(
+        filePath: f.path!,
+        fileName: f.name,
+        mimeType: _guessMime(f.name),
+        totalBytes: size,
+      );
+    } catch (_) {
+      widget.controller.showToast('Could not open selected file.');
+    }
   }
 
   @override

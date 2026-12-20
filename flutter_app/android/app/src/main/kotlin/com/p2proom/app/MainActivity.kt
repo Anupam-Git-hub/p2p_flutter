@@ -73,16 +73,42 @@ class MainActivity : FlutterActivity() {
                 "startForegroundService" -> {
                     val title = call.argument<String>("title") ?: "P2P Room Active"
                     val body = call.argument<String>("body") ?: "Encrypted P2P session running"
+                    val mediaProjection = call.argument<Boolean>("mediaProjection") ?: false
                     val intent = Intent(this, P2pForegroundService::class.java).apply {
                         putExtra("title", title)
                         putExtra("body", body)
+                        putExtra("mediaProjection", mediaProjection)
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(intent)
-                    } else {
-                        startService(intent)
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
                     }
-                    result.success(true)
+                }
+                "setMediaProjectionForeground" -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    val title = call.argument<String>("title") ?: "P2P Room Active"
+                    val body = call.argument<String>("body") ?: "Encrypted P2P session running"
+                    val intent = Intent(this, P2pForegroundService::class.java).apply {
+                        putExtra("title", title)
+                        putExtra("body", body)
+                        putExtra("mediaProjection", active)
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
                 }
                 "stopForegroundService" -> {
                     stopService(Intent(this, P2pForegroundService::class.java))

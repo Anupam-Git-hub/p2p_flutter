@@ -19,6 +19,7 @@ class _RtcPeerSession {
   bool ignoreOffer = false;
   bool isSettingRemoteAnswerPending = false;
   int iceRestartAttempts = 0;
+  DateTime? lastIceRestartAt;
   final List<RTCIceCandidate> pendingIce = [];
 
   _RtcPeerSession(this.peerId, this.pc);
@@ -124,6 +125,7 @@ class WebRtcService {
   void Function(String peerId, String? ipFamily, String? candidateType)? onPeerRouteInfo;
   void Function(String peerId, Map<String, dynamic> json)? onChatChannelJson;
   void Function(String peerId, MediaStream? stream)? onRemoteStreamChanged;
+  void Function()? onScreenShareEnded;
   void Function(
     String transferId,
     String peerId,
@@ -172,11 +174,20 @@ class WebRtcService {
     final session = _RtcPeerSession(peerId, pc);
     _sessions[peerId] = session;
 
-    // Attach active call tracks if a call is already in progress
-    final activeStream = isScreenSharing ? screenStream : localStream;
-    if (activeStream != null) {
-      for (final track in activeStream.getTracks()) {
-        await pc.addTrack(track, activeStream);
+    // Attach active call tracks if a call is already in progress.
+    // During screen sharing, preserve local mic audio alongside the screen video track.
+    if (isScreenSharing && screenStream != null) {
+      for (final track in screenStream!.getVideoTracks()) {
+        await pc.addTrack(track, screenStream!);
+      }
+      if (localStream != null) {
+        for (final track in localStream!.getAudioTracks()) {
+          await pc.addTrack(track, localStream!);
+        }
+      }
+    } else if (localStream != null) {
+      for (final track in localStream!.getTracks()) {
+        await pc.addTrack(track, localStream!);
       }
     }
 
@@ -189,18 +200,27 @@ class WebRtcService {
       });
     };
 
+    void maybeAutoIceRestart() {
+      final isInitiator = myPeerId.compareTo(peerId) > 0;
+      if (!isInitiator || session.iceRestartAttempts >= 2) return;
+      final now = DateTime.now();
+      if (session.lastIceRestartAt != null &&
+          now.difference(session.lastIceRestartAt!).inSeconds < 4) {
+        return;
+      }
+      session.lastIceRestartAt = now;
+      session.iceRestartAttempts += 1;
+      unawaited(_negotiateWithPeer(session, iceRestart: true));
+    }
+
     pc.onIceConnectionState = (state) {
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
         session.iceRestartAttempts = 0;
+        session.lastIceRestartAt = null;
         unawaited(inspectPeerRoute(peerId));
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        // Only the deterministic initiator triggers auto ICE restart (max 2 tries)
-        final isInitiator = myPeerId.compareTo(peerId) > 0;
-        if (isInitiator && session.iceRestartAttempts < 2) {
-          session.iceRestartAttempts += 1;
-          unawaited(_negotiateWithPeer(session, iceRestart: true));
-        }
+        maybeAutoIceRestart();
       }
     };
 
@@ -210,13 +230,10 @@ class WebRtcService {
       onPeerConnectionState?.call(peerId, label);
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         session.iceRestartAttempts = 0;
+        session.lastIceRestartAt = null;
         unawaited(inspectPeerRoute(peerId));
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        final isInitiator = myPeerId.compareTo(peerId) > 0;
-        if (isInitiator && session.iceRestartAttempts < 2) {
-          session.iceRestartAttempts += 1;
-          unawaited(_negotiateWithPeer(session, iceRestart: true));
-        }
+        maybeAutoIceRestart();
       }
     };
 
@@ -421,8 +438,9 @@ class WebRtcService {
       final out = _outgoingTransfers['$peerId:$tid'];
       if (out != null && !out.aborted && bytes > 0) {
         out.ackedBytes = (out.ackedBytes + bytes).clamp(0, out.sentBytes);
-        out.ackCompleter?.complete();
+        final c = out.ackCompleter;
         out.ackCompleter = null;
+        if (c != null && !c.isCompleted) c.complete();
       }
       return;
     }
@@ -430,7 +448,8 @@ class WebRtcService {
       final tid = msg['transferId'] as String? ?? '';
       final out = _outgoingTransfers['$peerId:$tid'];
       if (out != null && !out.aborted) {
-        out.doneCompleter?.complete(true);
+        final c = out.doneCompleter;
+        if (c != null && !c.isCompleted) c.complete(true);
       }
       return;
     }
@@ -439,8 +458,11 @@ class WebRtcService {
       final out = _outgoingTransfers['$peerId:$tid'];
       if (out != null) {
         out.aborted = true;
-        out.ackCompleter?.complete();
-        out.doneCompleter?.complete(false);
+        final ackC = out.ackCompleter;
+        out.ackCompleter = null;
+        if (ackC != null && !ackC.isCompleted) ackC.complete();
+        final doneC = out.doneCompleter;
+        if (doneC != null && !doneC.isCompleted) doneC.complete(false);
       }
       final inc = _incomingByTransferKey.remove('$peerId:$tid');
       if (inc != null) {
@@ -892,35 +914,127 @@ class WebRtcService {
     }
   }
 
-  Future<bool> toggleScreenShare() async {
+  Future<bool> toggleScreenShare({
+    Future<void> Function()? onPermissionGrantedBeforeCapture,
+    Future<void> Function()? onCaptureStopped,
+  }) async {
     if (isScreenSharing) {
+      await _stopScreenShareInternal(onCaptureStopped: onCaptureStopped);
+      return false;
+    }
+
+    try {
+      // Android 14+ (API 34+) strictly requires requesting MediaProjection consent
+      // BEFORE starting or promoting a foreground service of type mediaProjection.
+      if (Platform.isAndroid) {
+        final granted = await Helper.requestCapturePermission();
+        if (!granted) {
+          return false;
+        }
+        if (onPermissionGrantedBeforeCapture != null) {
+          await onPermissionGrantedBeforeCapture();
+          await Future.delayed(const Duration(milliseconds: 120));
+        }
+      }
+
+      final stream = await navigator.mediaDevices.getDisplayMedia({
+        'video': true,
+        'audio': false,
+      });
+      final videoTracks = stream.getVideoTracks();
+      if (videoTracks.isEmpty) {
+        try {
+          await stream.dispose();
+        } catch (_) {}
+        if (onCaptureStopped != null) await onCaptureStopped();
+        return false;
+      }
+
+      screenStream = stream;
+      isScreenSharing = true;
+
+      // Sync app state if the user taps "Stop sharing" in Android's system notification bar
+      videoTracks.first.onEnded = () {
+        if (!isScreenSharing) return;
+        unawaited(() async {
+          await _stopScreenShareInternal(onCaptureStopped: onCaptureStopped);
+          onScreenShareEnded?.call();
+        }());
+      };
+
+      for (final s in _sessions.values) {
+        await _replaceVideoTrackOnPeer(s, videoTracks.first, stream);
+      }
+      return true;
+    } catch (_) {
       isScreenSharing = false;
       try {
         await screenStream?.dispose();
       } catch (_) {}
       screenStream = null;
-      if (localStream != null) {
-        for (final s in _sessions.values) {
-          await _replaceTracksOnPeer(s, localStream!);
-        }
+      if (onCaptureStopped != null) {
+        try {
+          await onCaptureStopped();
+        } catch (_) {}
       }
       return false;
+    }
+  }
+
+  Future<void> _stopScreenShareInternal({
+    Future<void> Function()? onCaptureStopped,
+  }) async {
+    isScreenSharing = false;
+    final oldScreen = screenStream;
+    screenStream = null;
+
+    // Restore camera video track if present (preserving camMuted), or clear video sender
+    // for voice-only calls so remote peers never freeze on a disposed screen frame.
+    final camTracks = localStream?.getVideoTracks() ?? const <MediaStreamTrack>[];
+    final restoreTrack = camTracks.isNotEmpty ? camTracks.first : null;
+    if (restoreTrack != null) {
+      restoreTrack.enabled = !camMuted;
+    }
+
+    for (final s in _sessions.values) {
+      try {
+        final senders = await s.pc.getSenders();
+        final videoSenders =
+            senders.where((sd) => sd.track?.kind == 'video').toList();
+        if (videoSenders.isNotEmpty) {
+          await videoSenders.first.replaceTrack(camMuted ? null : restoreTrack);
+        } else if (restoreTrack != null && localStream != null && !camMuted) {
+          await s.pc.addTrack(restoreTrack, localStream!);
+        }
+        await _negotiateWithPeer(s);
+      } catch (_) {}
     }
 
     try {
-      screenStream = await navigator.mediaDevices.getDisplayMedia({
-        'video': true,
-        'audio': false,
-      });
-      isScreenSharing = true;
-      for (final s in _sessions.values) {
-        await _replaceTracksOnPeer(s, screenStream!);
-      }
-      return true;
-    } catch (_) {
-      isScreenSharing = false;
-      return false;
+      await oldScreen?.dispose();
+    } catch (_) {}
+
+    if (onCaptureStopped != null) {
+      try {
+        await onCaptureStopped();
+      } catch (_) {}
     }
+  }
+
+  Future<void> _replaceVideoTrackOnPeer(
+    _RtcPeerSession session,
+    MediaStreamTrack videoTrack,
+    MediaStream stream,
+  ) async {
+    final senders = await session.pc.getSenders();
+    final existingVideo =
+        senders.where((s) => s.track?.kind == 'video').toList();
+    if (existingVideo.isNotEmpty) {
+      await existingVideo.first.replaceTrack(videoTrack);
+    } else {
+      await session.pc.addTrack(videoTrack, stream);
+    }
+    await _negotiateWithPeer(session);
   }
 
   Future<void> applyVideoQuality(VideoQualityPreset preset) async {
@@ -1181,13 +1295,32 @@ class WebRtcService {
 
     try {
       final buffer = Uint8List(binChunkBytes);
+      int stallTimeouts = 0;
       while (!state.aborted) {
         // Wait if unacknowledged window exceeds 4 MB
         while (!state.aborted &&
             (state.sentBytes - state.ackedBytes) >= maxUnackedWindow) {
-          state.ackCompleter ??= Completer<void>();
-          await state.ackCompleter!.future
-              .timeout(const Duration(seconds: 8), onTimeout: () {});
+          final prevAcked = state.ackedBytes;
+          final waiter = Completer<void>();
+          state.ackCompleter = waiter;
+          bool timedOut = false;
+          await waiter.future.timeout(
+            const Duration(seconds: 8),
+            onTimeout: () {
+              timedOut = true;
+            },
+          );
+          if (identical(state.ackCompleter, waiter)) {
+            state.ackCompleter = null;
+          }
+          if (timedOut && state.ackedBytes == prevAcked) {
+            stallTimeouts += 1;
+            if (stallTimeouts >= 3) {
+              throw Exception('Peer stopped acknowledging file chunks');
+            }
+          } else {
+            stallTimeouts = 0;
+          }
         }
         if (state.aborted) break;
 
@@ -1253,6 +1386,22 @@ class WebRtcService {
         done ? null : 'Transfer cancelled',
       );
       return done;
+    } catch (e) {
+      onTransferProgress?.call(
+        transferId,
+        peerId,
+        fileName,
+        mimeType,
+        scope == 'dm' ? peerId : 'room',
+        state.sentBytes,
+        totalBytes,
+        0,
+        false,
+        false,
+        filePath,
+        'Transfer interrupted: $e',
+      );
+      return false;
     } finally {
       await raf.close();
       _outgoingTransfers.remove('$peerId:$transferId');
@@ -1263,8 +1412,11 @@ class WebRtcService {
     final out = _outgoingTransfers['$peerId:$transferId'];
     if (out != null) {
       out.aborted = true;
-      out.ackCompleter?.complete();
-      out.doneCompleter?.complete(false);
+      final ackC = out.ackCompleter;
+      out.ackCompleter = null;
+      if (ackC != null && !ackC.isCompleted) ackC.complete();
+      final doneC = out.doneCompleter;
+      if (doneC != null && !doneC.isCompleted) doneC.complete(false);
     }
     sendChatJson(peerId, {
       'type': 'file-cancel',
@@ -1285,8 +1437,11 @@ class WebRtcService {
       final out = _outgoingTransfers.remove(key);
       if (out != null) {
         out.aborted = true;
-        out.ackCompleter?.complete();
-        out.doneCompleter?.complete(false);
+        final ackC = out.ackCompleter;
+        out.ackCompleter = null;
+        if (ackC != null && !ackC.isCompleted) ackC.complete();
+        final doneC = out.doneCompleter;
+        if (doneC != null && !doneC.isCompleted) doneC.complete(false);
       }
     }
     for (final key in _incomingByTransferKey.keys
