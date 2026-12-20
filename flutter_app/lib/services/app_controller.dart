@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -57,6 +58,7 @@ class AppController extends ChangeNotifier {
   final Map<String, FileTransferItem> transfers = {};
   final List<PendingFileOffer> incomingFileOffers = [];
   final List<String> receivedFilePaths = [];
+  final Set<String> savedToDevicePaths = {};
 
   // Typing indicators per thread: thread -> { peerId: (name, timer) }
   final Map<String, Map<String, ({String name, Timer timer})>> _typingMap = {};
@@ -549,7 +551,7 @@ class AppController extends ChangeNotifier {
             peerName: pName,
             thread: 'room',
             fileName: fileName,
-            mimeType: 'application/octet-stream',
+            mimeType: inferMimeType(fileName),
             totalBytes: total,
             direction: isIncoming
                 ? TransferDirection.receiving
@@ -570,7 +572,7 @@ class AppController extends ChangeNotifier {
             senderName: pName,
             isSelf: false,
             fileName: fileName,
-            mimeType: 'application/octet-stream',
+            mimeType: inferMimeType(fileName),
             size: total,
             localPath: savedPath,
             transferId: transferId,
@@ -2075,5 +2077,221 @@ class AppController extends ChangeNotifier {
         ..clear()
         ..addAll(files.map((e) => e.path));
     } catch (_) {}
+  }
+
+  String cleanReceivedFileName(String pathOrName) {
+    final base = p.basename(pathOrName);
+    final stripped = base.replaceFirst(RegExp(r'^\d{10,14}_'), '').trim();
+    return stripped.isEmpty ? base : stripped;
+  }
+
+  static const Map<String, String> _mimeByExt = {
+    '.apk': 'application/vnd.android.package-archive',
+    '.pdf': 'application/pdf',
+    '.zip': 'application/zip',
+    '.rar': 'application/vnd.rar',
+    '.7z': 'application/x-7z-compressed',
+    '.tar': 'application/x-tar',
+    '.gz': 'application/gzip',
+    '.json': 'application/json',
+    '.txt': 'text/plain',
+    '.log': 'text/plain',
+    '.md': 'text/markdown',
+    '.csv': 'text/csv',
+    '.xml': 'text/xml',
+    '.html': 'text/html',
+    '.htm': 'text/html',
+    '.doc': 'application/msword',
+    '.docx':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xls': 'application/vnd.ms-excel',
+    '.xlsx':
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.ppt': 'application/vnd.ms-powerpoint',
+    '.pptx':
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.heic': 'image/heic',
+    '.heif': 'image/heif',
+    '.svg': 'image/svg+xml',
+    '.avif': 'image/avif',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.mkv': 'video/x-matroska',
+    '.webm': 'video/webm',
+    '.avi': 'video/x-msvideo',
+    '.3gp': 'video/3gpp',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.aac': 'audio/aac',
+    '.flac': 'audio/flac',
+  };
+
+  String inferMimeType(String fileName, [String? hint]) {
+    final cleanName = cleanReceivedFileName(fileName).toLowerCase();
+    final ext = p.extension(cleanName);
+    final mapped = _mimeByExt[ext];
+    if (mapped != null) return mapped;
+    final h = hint?.trim();
+    if (h != null && h.isNotEmpty && h != 'application/octet-stream') {
+      return h;
+    }
+    return 'application/octet-stream';
+  }
+
+  Future<void> openReceivedFile(
+    String filePath, {
+    String? fileName,
+    String? mimeType,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      showToast('File no longer exists on device.');
+      return;
+    }
+    final cleanName = cleanReceivedFileName(fileName ?? filePath);
+    final resolvedMime = inferMimeType(cleanName, mimeType);
+
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _nativeChannel.invokeMethod('openFile', {
+          'path': filePath,
+          'fileName': cleanName,
+          'mimeType': resolvedMime,
+        });
+        if (raw is Map) {
+          if (raw['ok'] == true) return;
+          if (raw['needsInstallPermission'] == true) {
+            showToast(
+              'Enable "Allow from this source" for P2P Room, then tap Open again.',
+            );
+            return;
+          }
+          final err = raw['error']?.toString().trim();
+          if (err != null && err.isNotEmpty) {
+            // Fallback once via OpenFilex before reporting error
+            final res = await OpenFilex.open(filePath, type: resolvedMime);
+            if (res.type == ResultType.done) return;
+            showToast(err);
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final res = await OpenFilex.open(filePath, type: resolvedMime);
+    if (res.type != ResultType.done) {
+      showToast(
+        res.message.isNotEmpty
+            ? res.message
+            : 'No app found on this device to open $cleanName.',
+      );
+    }
+  }
+
+  Future<bool> saveReceivedFileToDevice(
+    String filePath, {
+    String? fileName,
+    String? mimeType,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      showToast('File no longer exists on device.');
+      return false;
+    }
+    final cleanName = cleanReceivedFileName(fileName ?? filePath);
+    final resolvedMime = inferMimeType(cleanName, mimeType);
+
+    if (Platform.isAndroid) {
+      final sdk = await _getAndroidSdkInt();
+      if (sdk > 0 && sdk < 29) {
+        final perm = await Permission.storage.request();
+        if (!perm.isGranted) {
+          showToast('Storage permission is required to save into Downloads.');
+          return false;
+        }
+      }
+      try {
+        final raw = await _nativeChannel.invokeMethod('saveToDownloads', {
+          'path': filePath,
+          'fileName': cleanName,
+          'mimeType': resolvedMime,
+        });
+        if (raw is Map && raw['ok'] == true) {
+          savedToDevicePaths.add(filePath);
+          final location =
+              raw['location']?.toString() ?? 'Downloads/P2P Room/$cleanName';
+          showToast('Saved to $location');
+          notifyListeners();
+          return true;
+        }
+        final err = (raw is Map ? raw['error']?.toString() : null) ??
+            'Could not save file to device.';
+        showToast(err);
+        return false;
+      } catch (e) {
+        showToast('Save failed: $e');
+        return false;
+      }
+    }
+
+    showToast('Saved inside P2P Room folder.');
+    return true;
+  }
+
+  Future<void> saveAllReceivedFilesToDevice() async {
+    final pending = receivedFilePaths
+        .where((fp) => !savedToDevicePaths.contains(fp))
+        .toList();
+    if (pending.isEmpty) {
+      showToast('All received files are already saved to Downloads/P2P Room.');
+      return;
+    }
+    int savedCount = 0;
+    for (final fp in pending) {
+      final file = File(fp);
+      if (!await file.exists()) continue;
+      final cleanName = cleanReceivedFileName(fp);
+      final resolvedMime = inferMimeType(cleanName);
+      if (Platform.isAndroid) {
+        final sdk = await _getAndroidSdkInt();
+        if (sdk > 0 && sdk < 29) {
+          final perm = await Permission.storage.request();
+          if (!perm.isGranted) {
+            showToast('Storage permission is required to save into Downloads.');
+            return;
+          }
+        }
+        try {
+          final raw = await _nativeChannel.invokeMethod('saveToDownloads', {
+            'path': fp,
+            'fileName': cleanName,
+            'mimeType': resolvedMime,
+          });
+          if (raw is Map && raw['ok'] == true) {
+            savedToDevicePaths.add(fp);
+            savedCount++;
+          }
+        } catch (_) {}
+      } else {
+        savedToDevicePaths.add(fp);
+        savedCount++;
+      }
+    }
+    notifyListeners();
+    if (savedCount > 0) {
+      showToast(
+        'Saved $savedCount file${savedCount == 1 ? '' : 's'} to Downloads/P2P Room',
+      );
+    } else {
+      showToast('Could not save files to Downloads.');
+    }
   }
 }

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/p2p_models.dart';
@@ -200,11 +199,19 @@ class _ChatTabState extends State<ChatTab> {
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: GlassSurface(
-                      borderRadius: BorderRadius.circular(20),
+                    child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 22,
-                        vertical: 18,
+                        vertical: 20,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark ? AppTheme.cardDark : Colors.white,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.09)
+                              : AppTheme.borderLight,
+                        ),
                       ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -213,20 +220,21 @@ class _ChatTabState extends State<ChatTab> {
                             c.activeChatThread == 'room'
                                 ? Icons.forum_outlined
                                 : Icons.lock_outline,
-                            size: 28,
-                            color: AppTheme.accent,
+                            size: 26,
+                            color: AppTheme.accentText(isDark),
                           ),
                           const SizedBox(height: 10),
                           Text(
                             c.activeChatThread == 'room'
                                 ? 'Shared room is ready'
                                 : 'Private conversation',
-                            style: const TextStyle(
+                            style: AppTheme.headingStyle(
+                              context,
+                              fontSize: 15,
                               fontWeight: FontWeight.w700,
-                              fontSize: 14.5,
                             ),
                           ),
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 4),
                           Text(
                             c.peers.isEmpty
                                 ? 'Waiting for peers to join…'
@@ -265,20 +273,15 @@ class _ChatTabState extends State<ChatTab> {
                             bottomRight: Radius.circular(m.isSelf ? 4 : 16),
                           ),
                           color: m.isSelf
-                              ? Theme.of(context)
-                                  .colorScheme
-                                  .primary
-                                  .withValues(alpha: 0.14)
-                              : Theme.of(context)
-                                  .cardTheme
-                                  .color,
+                              ? AppTheme.accent
+                                  .withValues(alpha: isDark ? 0.14 : 0.09)
+                              : (isDark ? AppTheme.cardDark : Colors.white),
                           border: Border.all(
                             color: m.isSelf
-                                ? AppTheme.accent.withValues(alpha: 0.30)
-                                : AppTheme.peerColor(
-                                    m.senderId,
-                                    isDark: isDark,
-                                  ).withValues(alpha: isDark ? 0.30 : 0.28),
+                                ? AppTheme.accent.withValues(alpha: 0.28)
+                                : (isDark
+                                    ? Colors.white.withValues(alpha: 0.09)
+                                    : AppTheme.borderLight),
                           ),
                         ),
                         child: Column(
@@ -323,27 +326,59 @@ class _ChatTabState extends State<ChatTab> {
                             if (m.kind == ChatMessageKind.text)
                               Text(m.text)
                             else if (m.kind == ChatMessageKind.voiceNote)
-                              InkWell(
-                                onTap: () => _playAudio(m),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(_playingId == m.id
-                                        ? Icons.stop_circle
-                                        : Icons.play_circle_fill),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  InkWell(
+                                    onTap: () => _playAudio(m),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(_playingId == m.id
+                                            ? Icons.stop_circle
+                                            : Icons.play_circle_fill),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'Voice Note (${AppTheme.formatBytes(m.fileSize ?? 0)})',
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (!m.isSelf && m.localFilePath != null) ...[
                                     const SizedBox(width: 8),
-                                    Text(
-                                      'Voice Note (${AppTheme.formatBytes(m.fileSize ?? 0)})',
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(),
+                                      padding: const EdgeInsets.all(4),
+                                      tooltip: 'Save to Downloads',
+                                      icon: Icon(
+                                        c.savedToDevicePaths
+                                                .contains(m.localFilePath!)
+                                            ? Icons.download_done_rounded
+                                            : Icons.download_rounded,
+                                        size: 17,
+                                      ),
+                                      onPressed: () =>
+                                          c.saveReceivedFileToDevice(
+                                        m.localFilePath!,
+                                        fileName: m.fileName,
+                                        mimeType: m.mimeType,
+                                      ),
                                     ),
                                   ],
-                                ),
+                                ],
                               )
                             else if (m.kind == ChatMessageKind.file)
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  if (m.mimeType?.startsWith('image/') == true &&
-                                      m.localFilePath != null)
+                                  if (m.localFilePath != null &&
+                                      c
+                                          .inferMimeType(
+                                            m.fileName ?? m.localFilePath!,
+                                            m.mimeType,
+                                          )
+                                          .startsWith('image/'))
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 6),
                                       child: ClipRRect(
@@ -359,25 +394,119 @@ class _ChatTabState extends State<ChatTab> {
                                     ),
                                   InkWell(
                                     onTap: m.localFilePath != null
-                                        ? () => OpenFilex.open(m.localFilePath!)
+                                        ? () => c.openReceivedFile(
+                                              m.localFilePath!,
+                                              fileName: m.fileName,
+                                              mimeType: m.mimeType,
+                                            )
                                         : null,
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(Icons.attach_file, size: 18),
+                                        Icon(
+                                          (m.fileName ?? '')
+                                                  .toLowerCase()
+                                                  .endsWith('.apk')
+                                              ? Icons.android_rounded
+                                              : Icons.attach_file,
+                                          size: 18,
+                                        ),
                                         const SizedBox(width: 6),
                                         Flexible(
                                           child: Text(
-                                            '${m.fileName ?? 'File'} (${AppTheme.formatBytes(m.fileSize ?? 0)})',
+                                            '${m.fileName ?? 'File'} · ${AppTheme.formatBytes(m.fileSize ?? 0)}',
                                             style: const TextStyle(
-                                              decoration:
-                                                  TextDecoration.underline,
+                                              fontWeight: FontWeight.w600,
                                             ),
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
+                                  if (m.localFilePath != null) ...[
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 4,
+                                            ),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
+                                          onPressed: () => c.openReceivedFile(
+                                            m.localFilePath!,
+                                            fileName: m.fileName,
+                                            mimeType: m.mimeType,
+                                          ),
+                                          icon: Icon(
+                                            (m.fileName ?? '')
+                                                    .toLowerCase()
+                                                    .endsWith('.apk')
+                                                ? Icons.install_mobile_rounded
+                                                : Icons.open_in_new_rounded,
+                                            size: 14,
+                                          ),
+                                          label: Text(
+                                            (m.fileName ?? '')
+                                                    .toLowerCase()
+                                                    .endsWith('.apk')
+                                                ? 'Install'
+                                                : 'Open',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (!m.isSelf)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 4,
+                                              ),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                            ),
+                                            onPressed: () =>
+                                                c.saveReceivedFileToDevice(
+                                              m.localFilePath!,
+                                              fileName: m.fileName,
+                                              mimeType: m.mimeType,
+                                            ),
+                                            icon: Icon(
+                                              c.savedToDevicePaths
+                                                      .contains(m.localFilePath!)
+                                                  ? Icons.download_done_rounded
+                                                  : Icons.download_rounded,
+                                              size: 14,
+                                            ),
+                                            label: Text(
+                                              c.savedToDevicePaths
+                                                      .contains(m.localFilePath!)
+                                                  ? 'Saved'
+                                                  : 'Save to device',
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                           ],
@@ -671,14 +800,21 @@ class _ChatTabState extends State<ChatTab> {
                 ),
         ),
 
-        // Glassy Quick Composer Bar
+        // Clean Hairline-Bordered Docked Composer Bar
         SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-            child: GlassSurface(
-              blur: 12,
-              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+            child: Container(
+              decoration: BoxDecoration(
+                color: isDark ? AppTheme.cardDark : Colors.white,
+                borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                border: Border.all(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.10)
+                      : AppTheme.borderLight,
+                ),
+              ),
               padding: const EdgeInsets.fromLTRB(4, 4, 6, 4),
               child: Row(
                 children: [

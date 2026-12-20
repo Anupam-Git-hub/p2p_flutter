@@ -337,23 +337,23 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 64,
-        backgroundColor: Colors.white.withValues(alpha: 0.86),
-        indicatorColor: accent.withValues(alpha: 0.14),
+        height: 58,
+        backgroundColor: Colors.white.withValues(alpha: 0.92),
+        indicatorColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return GoogleFonts.dmSans(
             fontSize: 11,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? fg : muted,
+            color: selected ? accentText(false) : muted,
           );
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            size: 20,
-            color: selected ? fg : muted,
+            size: 21,
+            color: selected ? accentText(false) : muted,
           );
         }),
       ),
@@ -574,23 +574,23 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        height: 64,
-        backgroundColor: cardDark.withValues(alpha: 0.86),
-        indicatorColor: accent.withValues(alpha: 0.16),
+        height: 58,
+        backgroundColor: cardDark.withValues(alpha: 0.92),
+        indicatorColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return GoogleFonts.dmSans(
             fontSize: 11,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? fg : muted,
+            color: selected ? accent : muted,
           );
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
-            size: 20,
-            color: selected ? fg : muted,
+            size: 21,
+            color: selected ? accent : muted,
           );
         }),
       ),
@@ -775,7 +775,7 @@ class AppTheme {
   }
 }
 
-/// Minimal neutral ambient backdrop keeping surfaces ultra-clean without heavy glow noise.
+/// Clean architectural canvas without muddy corner gradient stains.
 class AmbientBackdrop extends StatelessWidget {
   final Widget child;
   const AmbientBackdrop({super.key, required this.child});
@@ -783,26 +783,8 @@ class AmbientBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: isDark ? AppTheme.bgDark : AppTheme.bgLight,
-        gradient: RadialGradient(
-          center: const Alignment(-0.85, -0.95),
-          radius: 1.4,
-          colors: isDark
-              ? [
-                  AppTheme.accent.withValues(alpha: 0.07),
-                  const Color(0xFF0A0C10),
-                  AppTheme.bgDark,
-                ]
-              : [
-                  AppTheme.accent.withValues(alpha: 0.06),
-                  const Color(0xFFF3F4F6),
-                  AppTheme.bgLight,
-                ],
-          stops: const [0.0, 0.45, 1.0],
-        ),
-      ),
+    return ColoredBox(
+      color: isDark ? AppTheme.bgDark : AppTheme.bgLight,
       child: child,
     );
   }

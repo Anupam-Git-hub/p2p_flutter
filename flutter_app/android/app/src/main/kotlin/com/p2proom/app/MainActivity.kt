@@ -1,14 +1,25 @@
 package com.p2proom.app
 
 import android.app.PictureInPictureParams
+import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Rational
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.SecretKeyFactory
@@ -214,9 +225,360 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "saveToDownloads" -> {
+                    val srcPath = call.argument<String>("path")
+                    val reqName = call.argument<String>("fileName")
+                    val reqMime = call.argument<String>("mimeType")
+                    if (srcPath.isNullOrBlank()) {
+                        result.success(hashMapOf<String, Any?>("ok" to false, "error" to "Missing file path"))
+                        return@setMethodCallHandler
+                    }
+                    val srcFile = File(srcPath)
+                    if (!srcFile.exists() || !srcFile.isFile) {
+                        result.success(hashMapOf<String, Any?>("ok" to false, "error" to "File not found on device"))
+                        return@setMethodCallHandler
+                    }
+                    val cleanName = sanitizeDisplayFileName(reqName ?: srcFile.name)
+                    val mime = resolveMimeType(cleanName, reqMime)
+                    Thread {
+                        try {
+                            val savedLabel = saveFileToPublicDownloads(srcFile, cleanName, mime)
+                            runOnUiThread {
+                                result.success(
+                                    hashMapOf<String, Any?>(
+                                        "ok" to true,
+                                        "fileName" to savedLabel,
+                                        "location" to "Downloads/P2P Room/$savedLabel"
+                                    )
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            runOnUiThread {
+                                result.success(
+                                    hashMapOf<String, Any?>(
+                                        "ok" to false,
+                                        "error" to (t.message ?: "Could not save file to Downloads")
+                                    )
+                                )
+                            }
+                        }
+                    }.start()
+                }
+                "openFile" -> {
+                    val srcPath = call.argument<String>("path")
+                    val reqName = call.argument<String>("fileName")
+                    val reqMime = call.argument<String>("mimeType")
+                    if (srcPath.isNullOrBlank()) {
+                        result.success(hashMapOf<String, Any?>("ok" to false, "error" to "Missing file path"))
+                        return@setMethodCallHandler
+                    }
+                    val srcFile = File(srcPath)
+                    if (!srcFile.exists() || !srcFile.isFile) {
+                        result.success(hashMapOf<String, Any?>("ok" to false, "error" to "File not found on device"))
+                        return@setMethodCallHandler
+                    }
+                    val cleanName = sanitizeDisplayFileName(reqName ?: srcFile.name)
+                    val mime = resolveMimeType(cleanName, reqMime)
+
+                    // For APK installs on Android 8+, check "Install unknown apps" permission first
+                    if (mime == "application/vnd.android.package-archive" &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        try {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settingsIntent)
+                        } catch (_: Throwable) {
+                        }
+                        result.success(
+                            hashMapOf<String, Any?>(
+                                "ok" to false,
+                                "needsInstallPermission" to true,
+                                "error" to "Enable 'Allow from this source' for P2P Room, then tap Open again."
+                            )
+                        )
+                        return@setMethodCallHandler
+                    }
+
+                    Thread {
+                        try {
+                            val contentUri = getShareableContentUri(srcFile, cleanName)
+                            val primaryIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, mime)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runOnUiThread {
+                                fun tryStart(intent: Intent): Boolean {
+                                    return try {
+                                        startActivity(intent)
+                                        true
+                                    } catch (_: Throwable) {
+                                        false
+                                    }
+                                }
+
+                                if (tryStart(primaryIntent)) {
+                                    result.success(hashMapOf<String, Any?>("ok" to true))
+                                    return@runOnUiThread
+                                }
+
+                                val lower = cleanName.lowercase()
+                                val textLike = mime.startsWith("text/") ||
+                                    mime == "application/json" ||
+                                    lower.endsWith(".log") ||
+                                    lower.endsWith(".md") ||
+                                    lower.endsWith(".csv") ||
+                                    lower.endsWith(".yaml") ||
+                                    lower.endsWith(".yml") ||
+                                    lower.endsWith(".ini") ||
+                                    lower.endsWith(".conf")
+                                if (textLike && mime != "text/plain") {
+                                    val txtIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(contentUri, "text/plain")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    if (tryStart(txtIntent)) {
+                                        result.success(hashMapOf<String, Any?>("ok" to true))
+                                        return@runOnUiThread
+                                    }
+                                }
+
+                                if (mime != "application/vnd.android.package-archive") {
+                                    val anyIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(contentUri, "*/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    val chooser = Intent.createChooser(anyIntent, "Open $cleanName").apply {
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    if (tryStart(chooser)) {
+                                        result.success(hashMapOf<String, Any?>("ok" to true))
+                                        return@runOnUiThread
+                                    }
+                                }
+
+                                result.success(
+                                    hashMapOf<String, Any?>(
+                                        "ok" to false,
+                                        "error" to "No app installed to open $cleanName"
+                                    )
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            runOnUiThread {
+                                result.success(
+                                    hashMapOf<String, Any?>(
+                                        "ok" to false,
+                                        "error" to (t.message ?: "Could not prepare file URI")
+                                    )
+                                )
+                            }
+                        }
+                    }.start()
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun sanitizeDisplayFileName(raw: String): String {
+        val stripped = raw.replace(Regex("^\\d{10,14}_"), "").trim()
+        val safe = stripped.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        return if (safe.isEmpty()) "p2proom_file" else safe
+    }
+
+    private fun resolveMimeType(fileName: String, hintMime: String?): String {
+        val lower = fileName.lowercase()
+        val extMap = mapOf(
+            ".apk" to "application/vnd.android.package-archive",
+            ".pdf" to "application/pdf",
+            ".zip" to "application/zip",
+            ".rar" to "application/vnd.rar",
+            ".7z" to "application/x-7z-compressed",
+            ".tar" to "application/x-tar",
+            ".gz" to "application/gzip",
+            ".json" to "application/json",
+            ".txt" to "text/plain",
+            ".log" to "text/plain",
+            ".md" to "text/markdown",
+            ".csv" to "text/csv",
+            ".xml" to "text/xml",
+            ".html" to "text/html",
+            ".htm" to "text/html",
+            ".doc" to "application/msword",
+            ".docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xls" to "application/vnd.ms-excel",
+            ".xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".ppt" to "application/vnd.ms-powerpoint",
+            ".pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".jpg" to "image/jpeg",
+            ".jpeg" to "image/jpeg",
+            ".png" to "image/png",
+            ".webp" to "image/webp",
+            ".gif" to "image/gif",
+            ".heic" to "image/heic",
+            ".heif" to "image/heif",
+            ".svg" to "image/svg+xml",
+            ".avif" to "image/avif",
+            ".mp4" to "video/mp4",
+            ".mov" to "video/quicktime",
+            ".mkv" to "video/x-matroska",
+            ".webm" to "video/webm",
+            ".avi" to "video/x-msvideo",
+            ".3gp" to "video/3gpp",
+            ".mp3" to "audio/mpeg",
+            ".m4a" to "audio/mp4",
+            ".wav" to "audio/wav",
+            ".ogg" to "audio/ogg",
+            ".opus" to "audio/ogg",
+            ".aac" to "audio/aac",
+            ".flac" to "audio/flac"
+        )
+        for ((suffix, mapped) in extMap) {
+            if (lower.endsWith(suffix)) return mapped
+        }
+        val cleanHint = hintMime?.trim()
+        if (!cleanHint.isNullOrEmpty() && cleanHint != "application/octet-stream") {
+            return cleanHint
+        }
+        val dot = lower.lastIndexOf('.')
+        if (dot >= 0 && dot < lower.length - 1) {
+            val ext = lower.substring(dot + 1)
+            val fromMap = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!fromMap.isNullOrBlank()) return fromMap
+        }
+        return "application/octet-stream"
+    }
+
+    private fun getShareableContentUri(srcFile: File, cleanName: String): Uri {
+        val authority = "$packageName.p2pfileprovider"
+        // Stage up to 150 MB into cacheDir/open_cache with clean filename (no timestamp prefix)
+        // so FileProvider works reliably across all Android OEMs and viewers show clean names.
+        val maxStageBytes = 150L * 1024L * 1024L
+        if (srcFile.length() > maxStageBytes && !cleanName.lowercase().endsWith(".apk")) {
+            try {
+                return FileProvider.getUriForFile(this, authority, srcFile)
+            } catch (_: Throwable) {
+                // Fall through to cache staging
+            }
+        }
+        val openCacheRoot = File(cacheDir, "open_cache")
+        if (!openCacheRoot.exists()) openCacheRoot.mkdirs()
+        val keyDir = File(openCacheRoot, srcFile.name.hashCode().toUInt().toString(16))
+        if (!keyDir.exists()) keyDir.mkdirs()
+        val stagedFile = File(keyDir, cleanName)
+        if (!stagedFile.exists() || stagedFile.length() != srcFile.length()) {
+            FileInputStream(srcFile).use { input ->
+                FileOutputStream(stagedFile).use { output ->
+                    val buf = ByteArray(512 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+        }
+        return FileProvider.getUriForFile(this, authority, stagedFile)
+    }
+
+    private fun saveFileToPublicDownloads(srcFile: File, fileName: String, mime: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = contentResolver
+            fun buildValues(mimeValue: String) = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeValue)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/P2P Room")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val itemUri = try {
+                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, buildValues(mime))
+            } catch (_: IllegalArgumentException) {
+                resolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    buildValues("application/octet-stream")
+                )
+            } ?: throw IllegalStateException("Could not create file in Downloads")
+
+            try {
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    FileInputStream(srcFile).use { input ->
+                        val buf = ByteArray(512 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                        }
+                        out.flush()
+                    }
+                } ?: throw IllegalStateException("Could not open Downloads output stream")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, doneValues, null, null)
+                var finalName = fileName
+                resolver.query(itemUri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            finalName = cursor.getString(0) ?: fileName
+                        }
+                    }
+                return finalName
+            } catch (t: Throwable) {
+                try {
+                    resolver.delete(itemUri, null, null)
+                } catch (_: Throwable) {
+                }
+                throw t
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val appDir = File(downloadsDir, "P2P Room")
+        if (!appDir.exists() && !appDir.mkdirs()) {
+            throw IllegalStateException("Could not create Downloads/P2P Room folder")
+        }
+        var dest = File(appDir, fileName)
+        if (dest.exists()) {
+            val dot = fileName.lastIndexOf('.')
+            val base = if (dot > 0) fileName.substring(0, dot) else fileName
+            val ext = if (dot > 0) fileName.substring(dot) else ""
+            var idx = 1
+            while (dest.exists()) {
+                dest = File(appDir, "$base ($idx)$ext")
+                idx++
+            }
+        }
+        FileInputStream(srcFile).use { input ->
+            FileOutputStream(dest).use { out ->
+                val buf = ByteArray(512 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                }
+                out.flush()
+            }
+        }
+        MediaScannerConnection.scanFile(
+            applicationContext,
+            arrayOf(dest.absolutePath),
+            arrayOf(mime),
+            null
+        )
+        return dest.name
     }
 
     override fun onNewIntent(intent: Intent) {

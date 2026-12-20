@@ -156,9 +156,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
         SignalingMode.nearby => 'Offline Nearby',
       };
 
+  String _shortBadge(SignalingMode m) =>
+      m.badge.split('·').last.trim();
+
   String _plainModeSummary(SignalingMode m) => switch (m) {
         SignalingMode.cf =>
-          'Encrypted Cloudflare relay discovers peers fast; all media & files flow direct P2P.',
+          'Encrypted Cloudflare relay discovers peers fast; all media and files flow direct P2P.',
         SignalingMode.manual =>
           'Pair two devices face-to-face by scanning QR or pasting a compact offer code.',
         SignalingMode.mqttEnc =>
@@ -169,13 +172,209 @@ class _LobbyScreenState extends State<LobbyScreen> {
           'Works completely offline over Bluetooth, Wi-Fi Direct, Hotspot, and local Wi-Fi.',
       };
 
-  Color _toneColor(SignalingMode m) => switch (m) {
-        SignalingMode.cf => AppTheme.accent,
-        SignalingMode.manual => AppTheme.info,
-        SignalingMode.mqttEnc => const Color(0xFF71717A),
-        SignalingMode.mqtt => const Color(0xFFF59E0B),
-        SignalingMode.nearby => const Color(0xFF06B6D4),
+  Color _toneColor(SignalingMode m, {required bool isDark}) => switch (m) {
+        SignalingMode.cf => AppTheme.accentText(isDark),
+        SignalingMode.manual =>
+          isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB),
+        SignalingMode.mqttEnc =>
+          isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B),
+        SignalingMode.mqtt =>
+          isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+        SignalingMode.nearby =>
+          isDark ? const Color(0xFF22D3EE) : const Color(0xFF0E7490),
       };
+
+  void _openConnectionPicker(BuildContext context) {
+    FocusScope.of(context).unfocus();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final muted =
+            isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
+        final hairline = isDark
+            ? Colors.white.withValues(alpha: 0.08)
+            : AppTheme.borderLight;
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).dividerColor,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Choose connection',
+                            style: AppTheme.headingStyle(ctx, fontSize: 18),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Signaling discovers peers; calls and files stay direct P2P.',
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      tooltip: 'Close',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _rankedModes.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, index) {
+                      final m = _rankedModes[index];
+                      final selected = m == _selectedMode;
+                      final tone = _toneColor(m, isDark: isDark);
+
+                      return Material(
+                        color: selected
+                            ? tone.withValues(alpha: isDark ? 0.10 : 0.07)
+                            : Colors.transparent,
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusCard),
+                        child: InkWell(
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusCard),
+                          onTap: () {
+                            setState(() {
+                              _selectedMode = m;
+                              widget.controller.signalingMode = m;
+                            });
+                            Navigator.pop(ctx);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusCard),
+                              border: Border.all(
+                                color: selected
+                                    ? tone.withValues(alpha: 0.55)
+                                    : hairline,
+                                width: selected ? 1.4 : 1.0,
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    _rankTag(m),
+                                    style: AppTheme.monoStyle(
+                                      ctx,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: tone,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              _shortModeLabel(m),
+                                              style: AppTheme.headingStyle(
+                                                ctx,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                          Text(
+                                            _shortBadge(m),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: selected ? tone : muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        _plainModeSummary(m),
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          height: 1.38,
+                                          color: muted,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Works in: ${m.worksIn}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          height: 1.35,
+                                          color: isDark
+                                              ? const Color(0xFF71717A)
+                                              : const Color(0xFF71717A),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (selected) ...[
+                                  const SizedBox(width: 8),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 18,
+                                      color: tone,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   Widget _buildHeader(BuildContext context, AppController c, bool isDark) {
     return Row(
@@ -187,46 +386,37 @@ class _LobbyScreenState extends State<LobbyScreen> {
             'P2P Room',
             style: AppTheme.headingStyle(
               context,
-              fontSize: 16.5,
-              letterSpacing: -0.35,
+              fontSize: 17,
+              letterSpacing: -0.4,
             ),
           ),
         ),
-        GlassSurface(
-          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                onPressed: () => showAppearanceSheet(context, c),
-                icon: Icon(
-                  Icons.palette_outlined,
-                  size: 19,
-                  color: AppTheme.accentText(isDark),
-                ),
-                tooltip: 'Theme & colors',
-              ),
-              IconButton(
-                onPressed: c.toggleTheme,
-                icon: Icon(
-                  isDark
-                      ? Icons.light_mode_outlined
-                      : Icons.dark_mode_outlined,
-                  size: 19,
-                ),
-                tooltip: isDark ? 'Light mode' : 'Dark mode',
-              ),
-            ],
+        IconButton(
+          onPressed: () => showAppearanceSheet(context, c),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          icon: Icon(
+            Icons.palette_outlined,
+            size: 20,
+            color: AppTheme.accentText(isDark),
           ),
+          tooltip: 'Theme & colors',
+        ),
+        IconButton(
+          onPressed: c.toggleTheme,
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          icon: Icon(
+            isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+            size: 20,
+          ),
+          tooltip: isDark ? 'Light mode' : 'Dark mode',
         ),
       ],
     );
   }
 
-  Widget _buildStepNotes(BuildContext context, bool isDark, {bool compact = false}) {
-    final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : AppTheme.borderLight;
+  Widget _buildStepNotes(BuildContext context, bool isDark) {
+    final borderColor =
+        isDark ? Colors.white.withValues(alpha: 0.08) : AppTheme.borderLight;
     final muted = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
 
     return Column(
@@ -234,7 +424,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
       children: [
         for (var i = 0; i < _statusSteps.length; i++) ...[
           Padding(
-            padding: EdgeInsets.symmetric(vertical: compact ? 8 : 10),
+            padding: const EdgeInsets.symmetric(vertical: 10),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -282,144 +472,87 @@ class _LobbyScreenState extends State<LobbyScreen> {
     );
   }
 
-  Widget _buildConnectionDropdown(
+  Widget _buildConnectionTrigger(
     BuildContext context,
     bool isDark,
     Color tone,
   ) {
-    final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.10)
-        : AppTheme.borderLight;
+    final borderColor =
+        isDark ? Colors.white.withValues(alpha: 0.10) : AppTheme.borderLight;
     final muted = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-      decoration: BoxDecoration(
-        color: isDark
-            ? AppTheme.inputDark
-            : Colors.white,
-        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-        border: Border.all(color: borderColor, width: 1.0),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<SignalingMode>(
-          value: _selectedMode,
-          isExpanded: true,
-          dropdownColor: isDark ? AppTheme.cardDark : Colors.white,
-          borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-          icon: Icon(Icons.unfold_more_rounded, size: 18, color: muted),
-          selectedItemBuilder: (ctx) => _rankedModes.map((m) {
-            final t = _toneColor(m);
-            return Row(
-              children: [
-                Text(
-                  _rankTag(m),
-                  style: AppTheme.monoStyle(
-                    ctx,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: m == SignalingMode.cf
-                        ? AppTheme.accentText(isDark)
-                        : t,
-                  ),
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    _shortModeLabel(m),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Material(
+          color: isDark ? AppTheme.inputDark : AppTheme.inputLight,
+          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+            onTap: () => _openConnectionPicker(context),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                border: Border.all(color: borderColor, width: 1.0),
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    _rankTag(_selectedMode),
+                    style: AppTheme.monoStyle(
+                      context,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: tone,
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  m.badge.split('·').first.trim(),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w500,
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      _shortModeLabel(_selectedMode),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _shortBadge(_selectedMode),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: muted,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 19,
                     color: muted,
                   ),
-                ),
-              ],
-            );
-          }).toList(),
-          items: _rankedModes.map((m) {
-            final t = _toneColor(m);
-            final selected = m == _selectedMode;
-            return DropdownMenuItem<SignalingMode>(
-              value: m,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: t.withValues(alpha: selected ? 0.5 : 0.25),
-                        ),
-                        color: t.withValues(alpha: selected ? 0.14 : 0.06),
-                      ),
-                      child: Text(
-                        _rankTag(m),
-                        style: AppTheme.monoStyle(
-                          context,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          color: m == SignalingMode.cf
-                              ? AppTheme.accentText(isDark)
-                              : t,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _shortModeLabel(m),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight:
-                                  selected ? FontWeight.w700 : FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            m.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+                ],
               ),
-            );
-          }).toList(),
-          onChanged: (m) {
-            if (m != null) {
-              setState(() {
-                _selectedMode = m;
-                widget.controller.signalingMode = m;
-              });
-            }
-          },
+            ),
+          ),
         ),
-      ),
+        const SizedBox(height: 6),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Text(
+            '${_plainModeSummary(_selectedMode)} · ${_selectedMode.worksIn}',
+            style: TextStyle(
+              fontSize: 11.8,
+              height: 1.38,
+              color: muted,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -592,7 +725,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
         const SizedBox(height: 16),
 
-        // 2. Connection dropdown selector with subtle rank tags
+        // 2. Connection picker trigger (opens spacious bottom sheet)
         Row(
           children: [
             Text(
@@ -612,7 +745,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        _buildConnectionDropdown(context, isDark, tone),
+        _buildConnectionTrigger(context, isDark, tone),
 
         // 3. Clean mono inputs for Room ID & optional Passphrase
         if (_selectedMode.usesRoom) ...[
@@ -738,7 +871,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
           borderRadius: BorderRadius.circular(AppTheme.radiusControl),
           onTap: () => setState(() => _showMore = !_showMore),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
+            padding: const EdgeInsets.symmetric(vertical: 6),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -773,7 +906,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
               _showMore ? CrossFadeState.showSecond : CrossFadeState.showFirst,
           firstChild: const SizedBox.shrink(),
           secondChild: Padding(
-            padding: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.only(top: 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -809,7 +942,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                   ? Theme.of(context)
                                       .colorScheme
                                       .primary
-                                      .withValues(alpha: 0.09)
+                                      .withValues(alpha: 0.08)
                                   : Colors.transparent,
                             ),
                             alignment: Alignment.center,
@@ -874,10 +1007,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
     final isDark = c.darkMode;
     final prevName = c.savedDisplayName;
     final activeExample = CryptoService.exampleDisplayNames[_exampleIdx];
-    final tone = _toneColor(_selectedMode);
-    final hairline = isDark
-        ? Colors.white.withValues(alpha: 0.10)
-        : AppTheme.borderLight;
+    final tone = _toneColor(_selectedMode, isDark: isDark);
+    final hairline =
+        isDark ? Colors.white.withValues(alpha: 0.10) : AppTheme.borderLight;
     final muted = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
 
     return AmbientBackdrop(
@@ -892,7 +1024,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 child: SingleChildScrollView(
                   padding: EdgeInsets.symmetric(
                     horizontal: isWide ? 28 : 18,
-                    vertical: isWide ? 24 : 16,
+                    vertical: isWide ? 24 : 14,
                   ),
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
@@ -909,7 +1041,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  // Left column: Brand + Hero + Numbered Plain-English Steps + Active Note
                                   Expanded(
                                     flex: 5,
                                     child: Padding(
@@ -948,53 +1079,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                           const SizedBox(height: 8),
                                           _buildStepNotes(context, isDark),
                                           const Spacer(),
-                                          const SizedBox(height: 14),
-                                          Container(
-                                            padding: const EdgeInsets.all(12),
-                                            decoration: BoxDecoration(
-                                              borderRadius:
-                                                  BorderRadius.circular(
-                                                AppTheme.radiusCard,
-                                              ),
-                                              border:
-                                                  Border.all(color: hairline),
-                                              color: isDark
-                                                  ? AppTheme.inputDark
-                                                  : AppTheme.bgLight,
-                                            ),
-                                            child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  _rankTag(_selectedMode),
-                                                  style: AppTheme.monoStyle(
-                                                    context,
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: _selectedMode ==
-                                                            SignalingMode.cf
-                                                        ? AppTheme.accentText(
-                                                            isDark)
-                                                        : tone,
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Expanded(
-                                                  child: Text(
-                                                    _plainModeSummary(
-                                                      _selectedMode,
-                                                    ),
-                                                    style: TextStyle(
-                                                      fontSize: 11.5,
-                                                      height: 1.38,
-                                                      color: muted,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
                                         ],
                                       ),
                                     ),
@@ -1004,7 +1088,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                     thickness: 1,
                                     color: hairline,
                                   ),
-                                  // Right column: Step-by-step join form
                                   Expanded(
                                     flex: 6,
                                     child: Padding(
@@ -1023,19 +1106,19 @@ class _LobbyScreenState extends State<LobbyScreen> {
                               ),
                             ),
                           )
-                        // Compact Mobile layout: Clean stacked split-section architecture
+                        // Compact Mobile layout: Clean hierarchy without nested card bloat
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _buildHeader(context, c, isDark),
-                              const SizedBox(height: 24),
+                              const SizedBox(height: 20),
                               Text(
                                 'Direct rooms,\nzero accounts.',
                                 style: Theme.of(context)
                                     .textTheme
                                     .headlineMedium
                                     ?.copyWith(
-                                      fontSize: 30,
+                                      fontSize: 29,
                                       height: 1.08,
                                       letterSpacing: -0.9,
                                     ),
@@ -1048,7 +1131,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                     .bodyMedium
                                     ?.copyWith(color: muted),
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
                               GlassSurface(
                                 borderRadius: BorderRadius.circular(
                                   AppTheme.radiusModal,
@@ -1063,20 +1146,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
                                   tone,
                                 ),
                               ),
-                              const SizedBox(height: 14),
-                              GlassSurface(
-                                borderRadius: BorderRadius.circular(
-                                  AppTheme.radiusCard,
-                                ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 8,
-                                ),
-                                child: _buildStepNotes(
-                                  context,
-                                  isDark,
-                                  compact: true,
-                                ),
+                              const SizedBox(height: 18),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                child: _buildStepNotes(context, isDark),
                               ),
                             ],
                           ),

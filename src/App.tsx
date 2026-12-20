@@ -109,6 +109,7 @@ const FEATURES = [
 const FILES = [
   'flutter_app/pubspec.yaml',
   'flutter_app/android/app/src/main/AndroidManifest.xml',
+  'flutter_app/android/app/src/main/res/xml/p2p_file_paths.xml',
   'flutter_app/android/app/src/main/kotlin/com/p2proom/app/MainActivity.kt',
   'flutter_app/android/app/src/main/kotlin/com/p2proom/app/P2pForegroundService.kt',
   'flutter_app/android/app/src/main/kotlin/com/p2proom/app/ScreenShareService.kt',
@@ -119,6 +120,7 @@ const FILES = [
   'flutter_app/lib/services/app_controller.dart',
   'flutter_app/lib/ui/theme/app_theme.dart',
   'flutter_app/lib/ui/screens/lobby_screen.dart',
+  'flutter_app/lib/ui/screens/room_shell_screen.dart',
   'flutter_app/lib/ui/tabs/file_share_tab.dart',
   'flutter_app/lib/ui/tabs/chat_tab.dart',
   'flutter_app/lib/ui/tabs/call_tab.dart',
@@ -305,9 +307,9 @@ export default function App() {
                 </span>
                 <a
                   href="#files"
-                  className="snappy-transition rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 font-medium text-white hover:bg-white/[0.08]"
+                  className="snappy-transition whitespace-nowrap shrink-0 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 font-medium text-white hover:bg-white/[0.08]"
                 >
-                  Inspect 18 source files
+                  Inspect {FILES.length} source files
                 </a>
               </div>
             </div>

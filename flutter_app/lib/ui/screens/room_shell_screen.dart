@@ -17,6 +17,15 @@ import '../widgets/leave_room_dialog.dart';
 import '../widgets/peers_and_connection_sheets.dart';
 import '../widgets/qr_pair_sheet.dart';
 
+enum _RoomMenuAction {
+  connection,
+  peers,
+  qrPair,
+  appearance,
+  toggleTheme,
+  leave,
+}
+
 class RoomShellScreen extends StatelessWidget {
   final AppController controller;
   const RoomShellScreen({super.key, required this.controller});
@@ -90,6 +99,10 @@ class RoomShellScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairline =
+        isDark ? Colors.white.withValues(alpha: 0.08) : AppTheme.borderLight;
+    final muted = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
+
     final pages = [
       FileShareTab(controller: c),
       ChatTab(controller: c),
@@ -100,6 +113,11 @@ class RoomShellScreen extends StatelessWidget {
 
     final sigError = c.signaling.status == 'error';
     final sigConnected = c.signaling.status == 'connected';
+    final statusDotColor = sigError
+        ? AppTheme.danger
+        : (sigConnected
+            ? AppTheme.accent
+            : (isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706)));
 
     return PopScope(
       canPop: false,
@@ -112,110 +130,271 @@ class RoomShellScreen extends StatelessWidget {
         child: Scaffold(
           backgroundColor: Colors.transparent,
           appBar: PreferredSize(
-            preferredSize: const Size.fromHeight(60),
+            preferredSize: const Size.fromHeight(56),
             child: ClipRect(
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
                 child: Container(
                   decoration: BoxDecoration(
                     color: isDark
-                        ? AppTheme.cardDark.withValues(alpha: 0.68)
-                        : Colors.white.withValues(alpha: 0.72),
+                        ? AppTheme.bgDark.withValues(alpha: 0.86)
+                        : AppTheme.bgLight.withValues(alpha: 0.90),
                     border: Border(
-                      bottom: BorderSide(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.black.withValues(alpha: 0.06),
-                      ),
+                      bottom: BorderSide(color: hairline, width: 1),
                     ),
                   ),
                   child: AppBar(
                     backgroundColor: Colors.transparent,
+                    toolbarHeight: 56,
                     titleSpacing: 14,
-                    title: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
+                    title: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _openConnectionSheet(context),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 4,
+                          horizontal: 2,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              margin: const EdgeInsets.only(right: 7),
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: sigError
-                                    ? Colors.redAccent
-                                    : (sigConnected
-                                        ? AppTheme.accent
-                                        : Colors.amber),
-                              ),
-                            ),
-                            Flexible(
-                              child: Text(
-                                c.signalingMode == SignalingMode.nearby
-                                    ? 'Nearby Share'
-                                    : c.roomName,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTheme.headingStyle(
-                                  context,
-                                  fontSize: 15.5,
-                                  letterSpacing: -0.35,
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  margin: const EdgeInsets.only(right: 7),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: statusDotColor,
+                                  ),
                                 ),
+                                Flexible(
+                                  child: Text(
+                                    c.signalingMode == SignalingMode.nearby
+                                        ? 'Nearby Share'
+                                        : c.roomName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTheme.headingStyle(
+                                      context,
+                                      fontSize: 15.5,
+                                      letterSpacing: -0.35,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: muted,
+                                ),
+                              ],
+                            ),
+                            Text(
+                              sigError
+                                  ? 'Relay error · Tap for details'
+                                  : _shortConnectionLabel(c),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: sigError ? AppTheme.danger : muted,
                               ),
                             ),
                           ],
                         ),
-                        Text(
-                          sigError
-                              ? 'Relay error · Tap Connection for details'
-                              : '${c.signalingMode.badge} · ${c.peers.length} peer${c.peers.length == 1 ? '' : 's'}',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                fontSize: 11.5,
-                                color: sigError ? Colors.redAccent : null,
-                              ),
-                        ),
-                      ],
+                      ),
                     ),
                     actions: [
+                      // Compact Peers Trigger (40px+ tap area)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 2),
+                        child: Material(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.05)
+                              : Colors.black.withValues(alpha: 0.04),
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusControl),
+                          child: InkWell(
+                            borderRadius:
+                                BorderRadius.circular(AppTheme.radiusControl),
+                            onTap: () => _openPeersSheet(context),
+                            child: Container(
+                              constraints: const BoxConstraints(minHeight: 36),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(
+                                  AppTheme.radiusControl,
+                                ),
+                                border: Border.all(color: hairline),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: c.peers.isNotEmpty
+                                          ? AppTheme.accent
+                                          : muted,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  const Icon(
+                                    Icons.people_outline_rounded,
+                                    size: 15.5,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '${c.peers.length}',
+                                    style: AppTheme.monoStyle(
+                                      context,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                       IconButton(
                         onPressed: () => _openShareSheet(context),
-                        icon: const Icon(Icons.share_outlined, size: 20),
+                        constraints:
+                            const BoxConstraints(minWidth: 44, minHeight: 44),
+                        icon: const Icon(Icons.share_outlined, size: 19),
                         tooltip: 'Share Room Invite',
                       ),
-                      IconButton(
-                        onPressed: () => _openQrPairing(context),
-                        icon: const Icon(Icons.qr_code_2, size: 21),
-                        tooltip: 'Manual QR Pair',
-                      ),
-                      IconButton(
-                        onPressed: () => showAppearanceSheet(context, c),
-                        icon: Icon(
-                          Icons.palette_outlined,
-                          size: 20,
-                          color: AppTheme.accentText(isDark),
+                      PopupMenuButton<_RoomMenuAction>(
+                        tooltip: 'Room menu',
+                        icon: const Icon(Icons.more_horiz_rounded, size: 21),
+                        constraints: const BoxConstraints(minWidth: 210),
+                        shape: RoundedRectangleBorder(
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusCard),
+                          side: BorderSide(color: hairline),
                         ),
-                        tooltip: 'Theme & colors',
-                      ),
-                      IconButton(
-                        onPressed: c.toggleTheme,
-                        icon: Icon(
-                          c.darkMode
-                              ? Icons.light_mode_outlined
-                              : Icons.dark_mode_outlined,
-                          size: 20,
-                        ),
-                        tooltip: 'Toggle Theme',
-                      ),
-                      IconButton(
-                        onPressed: () => _confirmLeave(context),
-                        icon: const Icon(
-                          Icons.logout_rounded,
-                          size: 20,
-                          color: AppTheme.danger,
-                        ),
-                        tooltip: 'Leave Room',
+                        onSelected: (action) {
+                          switch (action) {
+                            case _RoomMenuAction.connection:
+                              _openConnectionSheet(context);
+                              break;
+                            case _RoomMenuAction.peers:
+                              _openPeersSheet(context);
+                              break;
+                            case _RoomMenuAction.qrPair:
+                              _openQrPairing(context);
+                              break;
+                            case _RoomMenuAction.appearance:
+                              showAppearanceSheet(context, c);
+                              break;
+                            case _RoomMenuAction.toggleTheme:
+                              c.toggleTheme();
+                              break;
+                            case _RoomMenuAction.leave:
+                              _confirmLeave(context);
+                              break;
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: _RoomMenuAction.connection,
+                            child: Row(
+                              children: [
+                                const Icon(Icons.hub_outlined, size: 18),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    'Connection (${_shortConnectionLabel(c)})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: _RoomMenuAction.peers,
+                            child: Row(
+                              children: [
+                                const Icon(Icons.people_outline_rounded,
+                                    size: 18),
+                                const SizedBox(width: 10),
+                                Text('Connected peers (${c.peers.length})'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: _RoomMenuAction.qrPair,
+                            child: Row(
+                              children: [
+                                Icon(Icons.qr_code_2_rounded, size: 18),
+                                SizedBox(width: 10),
+                                Text('Manual QR pair'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: _RoomMenuAction.appearance,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.palette_outlined,
+                                  size: 18,
+                                  color: AppTheme.accentText(isDark),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Accent & colors'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: _RoomMenuAction.toggleTheme,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  c.darkMode
+                                      ? Icons.light_mode_outlined
+                                      : Icons.dark_mode_outlined,
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(c.darkMode ? 'Light mode' : 'Dark mode'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          const PopupMenuItem(
+                            value: _RoomMenuAction.leave,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.logout_rounded,
+                                  size: 18,
+                                  color: AppTheme.danger,
+                                ),
+                                SizedBox(width: 10),
+                                Text(
+                                  'Leave room',
+                                  style: TextStyle(
+                                    color: AppTheme.danger,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -225,80 +404,51 @@ class RoomShellScreen extends StatelessWidget {
           ),
           body: Column(
             children: [
-              // Dedicated quick-access buttons for Connected Peers & Connection Methods
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _HeaderQuickButton(
-                        icon: Icons.people_outline_rounded,
-                        label: 'Peers (${c.peers.length})',
-                        dotColor: c.peers.isNotEmpty
-                            ? AppTheme.accent
-                            : (isDark
-                                ? const Color(0xFF71717A)
-                                : const Color(0xFFA1A1AA)),
-                        onTap: () => _openPeersSheet(context),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _HeaderQuickButton(
-                        icon: Icons.hub_outlined,
-                        label: _shortConnectionLabel(c),
-                        dotColor: sigError
-                            ? AppTheme.danger
-                            : (sigConnected
-                                ? AppTheme.accent
-                                : (isDark
-                                    ? const Color(0xFFFBBF24)
-                                    : const Color(0xFFB45309))),
-                        borderColor: sigError
-                            ? AppTheme.danger.withValues(alpha: 0.45)
-                            : null,
-                        onTap: () => _openConnectionSheet(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
               if (sigError && c.signaling.statusDetail != null)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                  child: GlassSurface(
-                    blur: 12,
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                  child: InkWell(
                     borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 9,
-                    ),
-                    tint: Colors.red.withValues(alpha: isDark ? 0.16 : 0.10),
-                    borderColor: Colors.red.withValues(alpha: 0.30),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.warning_amber_rounded,
-                          size: 17,
-                          color: Colors.redAccent,
+                    onTap: () => _openConnectionSheet(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                        color: AppTheme.danger.withValues(alpha: 0.10),
+                        border: Border.all(
+                          color: AppTheme.danger.withValues(alpha: 0.30),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            c.signaling.statusDetail!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            size: 17,
+                            color: AppTheme.danger,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              c.signaling.statusDetail!,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                          Icon(Icons.chevron_right_rounded,
+                              size: 16, color: muted),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               if (c.incomingCall != null)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
                   child: GlassSurface(
                     blur: 12,
                     borderRadius: BorderRadius.circular(AppTheme.radiusCard),
@@ -306,12 +456,12 @@ class RoomShellScreen extends StatelessWidget {
                       horizontal: 12,
                       vertical: 10,
                     ),
-                    tint: AppTheme.accent.withValues(alpha: 0.14),
+                    tint: AppTheme.accent.withValues(alpha: 0.12),
                     borderColor: AppTheme.accent.withValues(alpha: 0.35),
                     child: Row(
                       children: [
                         Icon(Icons.ring_volume,
-                            color: AppTheme.accent, size: 20),
+                            color: AppTheme.accent, size: 19),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
@@ -344,7 +494,7 @@ class RoomShellScreen extends StatelessWidget {
                 ),
               if (c.incomingTttInvite != null)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
                   child: GlassSurface(
                     blur: 12,
                     borderRadius: BorderRadius.circular(AppTheme.radiusCard),
@@ -352,12 +502,12 @@ class RoomShellScreen extends StatelessWidget {
                       horizontal: 12,
                       vertical: 10,
                     ),
-                    tint: AppTheme.info.withValues(alpha: 0.14),
+                    tint: AppTheme.info.withValues(alpha: 0.12),
                     borderColor: AppTheme.info.withValues(alpha: 0.35),
                     child: Row(
                       children: [
                         const Icon(Icons.sports_esports,
-                            color: AppTheme.info, size: 20),
+                            color: AppTheme.info, size: 19),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
@@ -390,7 +540,7 @@ class RoomShellScreen extends StatelessWidget {
                 ),
               if (c.toasts.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
                   child: GlassSurface(
                     blur: 12,
                     borderRadius: BorderRadius.circular(AppTheme.radiusControl),
@@ -398,12 +548,12 @@ class RoomShellScreen extends StatelessWidget {
                       horizontal: 12,
                       vertical: 7,
                     ),
-                    tint: AppTheme.accent.withValues(alpha: isDark ? 0.14 : 0.10),
+                    tint: AppTheme.accent.withValues(alpha: isDark ? 0.12 : 0.09),
                     borderColor: AppTheme.accent.withValues(alpha: 0.25),
                     child: Row(
                       children: [
                         Icon(Icons.check_circle_outline,
-                            size: 15, color: AppTheme.accent),
+                            size: 15, color: AppTheme.accentText(isDark)),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -423,7 +573,7 @@ class RoomShellScreen extends StatelessWidget {
                   child: AnimatedSwitcher(
                     duration: AppTheme.motionDuration(
                       context,
-                      const Duration(milliseconds: 190),
+                      const Duration(milliseconds: 180),
                     ),
                     switchInCurve: AppTheme.snappyCurve,
                     switchOutCurve: AppTheme.snappyCurve,
@@ -431,7 +581,7 @@ class RoomShellScreen extends StatelessWidget {
                       opacity: anim,
                       child: SlideTransition(
                         position: Tween<Offset>(
-                          begin: const Offset(0, 0.02),
+                          begin: const Offset(0, 0.015),
                           end: Offset.zero,
                         ).animate(
                           CurvedAnimation(
@@ -457,125 +607,47 @@ class RoomShellScreen extends StatelessWidget {
               child: Container(
                 decoration: BoxDecoration(
                   color: isDark
-                      ? AppTheme.cardDark.withValues(alpha: 0.70)
-                      : Colors.white.withValues(alpha: 0.76),
+                      ? AppTheme.bgDark.withValues(alpha: 0.88)
+                      : AppTheme.bgLight.withValues(alpha: 0.92),
                   border: Border(
-                    top: BorderSide(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.black.withValues(alpha: 0.06),
-                    ),
+                    top: BorderSide(color: hairline, width: 1),
                   ),
                 ),
                 child: NavigationBar(
                   backgroundColor: Colors.transparent,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
                   selectedIndex: c.activeTabIndex,
                   onDestinationSelected: c.setTab,
                   destinations: const [
                     NavigationDestination(
-                      icon: Icon(Icons.folder_shared_outlined),
-                      selectedIcon: Icon(Icons.folder_shared),
+                      icon: Icon(Icons.folder_shared_outlined, size: 21),
+                      selectedIcon: Icon(Icons.folder_shared, size: 21),
                       label: 'Files',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.chat_bubble_outline),
-                      selectedIcon: Icon(Icons.chat_bubble),
+                      icon: Icon(Icons.chat_bubble_outline, size: 20),
+                      selectedIcon: Icon(Icons.chat_bubble, size: 20),
                       label: 'Chat',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.videocam_outlined),
-                      selectedIcon: Icon(Icons.videocam),
+                      icon: Icon(Icons.videocam_outlined, size: 22),
+                      selectedIcon: Icon(Icons.videocam, size: 22),
                       label: 'Call',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.map_outlined),
-                      selectedIcon: Icon(Icons.map),
+                      icon: Icon(Icons.map_outlined, size: 21),
+                      selectedIcon: Icon(Icons.map, size: 21),
                       label: 'Map',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.grid_3x3_outlined),
-                      selectedIcon: Icon(Icons.grid_3x3),
+                      icon: Icon(Icons.grid_3x3_outlined, size: 21),
+                      selectedIcon: Icon(Icons.grid_3x3, size: 21),
                       label: 'Game',
                     ),
                   ],
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HeaderQuickButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color dotColor;
-  final Color? borderColor;
-  final VoidCallback onTap;
-
-  const _HeaderQuickButton({
-    required this.icon,
-    required this.label,
-    required this.dotColor,
-    this.borderColor,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fill = isDark
-        ? AppTheme.cardDark.withValues(alpha: 0.72)
-        : Colors.white.withValues(alpha: 0.86);
-    final stroke = borderColor ??
-        (isDark
-            ? Colors.white.withValues(alpha: 0.10)
-            : Colors.black.withValues(alpha: 0.08));
-
-    return Material(
-      color: fill,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: stroke),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  color: dotColor,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 7),
-              Icon(icon, size: 15.5),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 16,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ],
           ),
         ),
       ),
@@ -634,7 +706,7 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
               ),
             ),
             Text(
-              'Share Room Link (Web + App)',
+              'Share room link',
               style: AppTheme.headingStyle(context, fontSize: 17.5),
             ),
             const SizedBox(height: 5),
