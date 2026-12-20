@@ -1791,6 +1791,7 @@ class AppController extends ChangeNotifier {
       case 'file-accept':
         final tid = msg['transferId'] as String? ?? '';
         final sid = (msg['streamId'] as num?)?.toInt();
+        final win = (msg['window'] as num?)?.toInt();
         final meta = _pendingOutgoingFileOffers.remove('$peerId:$tid');
         if (meta != null && sid != null) {
           unawaited(webrtc.sendFileStreamToPeer(
@@ -1802,6 +1803,7 @@ class AppController extends ChangeNotifier {
             totalBytes: meta.totalBytes,
             scope: meta.scope,
             preAllocatedStreamId: sid,
+            peerWindowBytes: win,
           ));
         }
         break;

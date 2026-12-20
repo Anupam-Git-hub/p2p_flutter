@@ -83,9 +83,14 @@ class _IncomingStreamState {
 /// and disk-streamed dual ('chat' JSON + 'file' binary) DataChannels.
 class WebRtcService {
   static const int inlineMaxBytes = 10 * 1024 * 1024; // 10 MB matching HTML
-  static const int binChunkBytes = 60 * 1024; // 60 KB chunks
+  static const int binChunkBytes = 60 * 1024; // 60 KB chunks (safe for SCTP 64 KB cap)
+  static const int diskReadBufferBytes = 512 * 1024; // 512 KB reusable disk read buffer
   static const int ackStepBytes = 1024 * 1024; // 1 MB ack
-  static const int maxUnackedWindow = 4 * 1024 * 1024; // 4 MB flow window
+  static const int maxUnackedWindow = 4 * 1024 * 1024; // 4 MB default/receive window
+  static const int _minSafeWindowBytes = 1024 * 1024; // 1 MB floor
+  static const int _maxSafeWindowBytes = 8 * 1024 * 1024; // 8 MB RAM-safe cap
+  static const int _dcHighWaterBytes = 2 * 1024 * 1024; // 2 MB native queue cap
+  static const int _dcLowWaterBytes = 512 * 1024; // 512 KB resume target
 
   static const Map<String, dynamic> _iceConfig = {
     'iceServers': [
@@ -113,6 +118,7 @@ class WebRtcService {
 
   int _nextStreamId = 1;
   final Map<String, Completer<int?>> _pendingBinReady = {};
+  final Map<String, int> _pendingBinWindow = {};
   final Map<String, _OutgoingStreamState> _outgoingTransfers = {};
   final Map<String, _IncomingStreamState> _incomingByStreamKey = {}; // peerId:streamId
   final Map<String, _IncomingStreamState> _incomingByTransferKey = {}; // peerId:transferId
@@ -431,9 +437,16 @@ class WebRtcService {
     if (type == 'file-bin-ready') {
       final tid = msg['transferId'] as String? ?? '';
       final sid = (msg['streamId'] as num?)?.toInt();
-      final c = _pendingBinReady.remove('$peerId:$tid');
-      if (c != null && !c.isCompleted) {
-        c.complete((sid != null && sid > 0) ? sid : null);
+      final win = (msg['window'] as num?)?.toInt();
+      final key = '$peerId:$tid';
+      final c = _pendingBinReady.remove(key);
+      if (c != null) {
+        if (win != null && win > 0) {
+          _pendingBinWindow[key] = win;
+        }
+        if (!c.isCompleted) {
+          c.complete((sid != null && sid > 0) ? sid : null);
+        }
       }
       return;
     }
@@ -1284,11 +1297,43 @@ class WebRtcService {
     final payload = data.sublist(4);
     try {
       if (payload.isEmpty) {
-        // EOF reached
+        // EOF reached — verify exact byte count before accepting file
         _incomingByStreamKey.remove('$peerId:$streamId');
         _incomingByTransferKey.remove('$peerId:${state.transferId}');
         await state.sink.flush();
         await state.sink.close();
+        final isComplete =
+            state.totalBytes >= 0 && state.receivedBytes == state.totalBytes;
+        if (!isComplete) {
+          try {
+            if (await state.targetFile.exists()) {
+              await state.targetFile.delete();
+            }
+          } catch (_) {}
+          final errMsg =
+              'Incomplete file received (${state.receivedBytes}/${state.totalBytes} bytes)';
+          sendChatJson(peerId, {
+            'type': 'file-cancel',
+            'transferId': state.transferId,
+            'role': 'receiver',
+            'reason': errMsg,
+          });
+          onTransferProgress?.call(
+            state.transferId,
+            peerId,
+            state.fileName,
+            state.mimeType,
+            state.thread,
+            state.receivedBytes,
+            state.totalBytes,
+            0,
+            true,
+            false,
+            null,
+            errMsg,
+          );
+          return;
+        }
         sendChatJson(peerId, {
           'type': 'file-done',
           'transferId': state.transferId,
@@ -1308,6 +1353,20 @@ class WebRtcService {
           state.targetFile.path,
           null,
         );
+        return;
+      }
+
+      // Guard against unexpected bytes beyond announced size (protects device storage)
+      if (state.totalBytes >= 0 &&
+          state.receivedBytes + payload.length > state.totalBytes) {
+        const errMsg = 'Received more data than expected; transfer aborted';
+        sendChatJson(peerId, {
+          'type': 'file-cancel',
+          'transferId': state.transferId,
+          'role': 'receiver',
+          'reason': errMsg,
+        });
+        await _abortIncoming(state, errMsg);
         return;
       }
 
@@ -1396,6 +1455,37 @@ class WebRtcService {
     );
   }
 
+  /// Waits only when the native SCTP queue exceeds [_dcHighWaterBytes].
+  /// Returns immediately on fast links so throughput isn't artificially throttled.
+  Future<void> _waitForBufferedAmount(
+    RTCDataChannel fileDc,
+    _OutgoingStreamState state,
+  ) async {
+    int buffered;
+    try {
+      buffered = await fileDc.getBufferedAmount();
+    } catch (_) {
+      // If unavailable on a platform build, rely on end-to-end file-ack window.
+      return;
+    }
+    if (buffered <= _dcHighWaterBytes) return;
+
+    final started = DateTime.now();
+    while (!state.aborted &&
+        fileDc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      await Future.delayed(const Duration(milliseconds: 4));
+      try {
+        buffered = await fileDc.getBufferedAmount();
+      } catch (_) {
+        return;
+      }
+      if (buffered <= _dcLowWaterBytes) return;
+      if (DateTime.now().difference(started).inSeconds >= 15) {
+        throw Exception('Connection stalled while draining send buffer');
+      }
+    }
+  }
+
   /// Streams any file from disk to a peer over the `'file'` DataChannel.
   /// Works identically with the web HTML client for small & multi-GB files!
   Future<bool> sendFileStreamToPeer({
@@ -1407,6 +1497,7 @@ class WebRtcService {
     required int totalBytes,
     required String scope,
     int? preAllocatedStreamId,
+    int? peerWindowBytes,
   }) async {
     final session = _sessions[peerId];
     final fileDc = session?.fileDc;
@@ -1417,10 +1508,12 @@ class WebRtcService {
     }
 
     int? streamId = preAllocatedStreamId;
+    int? negotiatedWindow = peerWindowBytes;
     if (streamId == null) {
       // <= 10 MB inline stream handshake matching HTML
+      final key = '$peerId:$transferId';
       final readyCompleter = Completer<int?>();
-      _pendingBinReady['$peerId:$transferId'] = readyCompleter;
+      _pendingBinReady[key] = readyCompleter;
       sendChatJson(peerId, {
         'type': 'file-bin-start',
         'transferId': transferId,
@@ -1431,8 +1524,14 @@ class WebRtcService {
       });
       streamId = await readyCompleter.future
           .timeout(const Duration(seconds: 12), onTimeout: () => null);
+      negotiatedWindow ??= _pendingBinWindow.remove(key);
+      _pendingBinReady.remove(key);
       if (streamId == null) return false;
     }
+
+    // Honor peer window safely clamped (1 MB–8 MB) to protect low-RAM devices.
+    final effectiveWindow = (negotiatedWindow ?? maxUnackedWindow)
+        .clamp(_minSafeWindowBytes, _maxSafeWindowBytes);
 
     final state = _OutgoingStreamState(
       transferId: transferId,
@@ -1451,72 +1550,87 @@ class WebRtcService {
     var lastSpeedBytes = 0;
 
     try {
-      final buffer = Uint8List(binChunkBytes);
+      final readBuffer = Uint8List(diskReadBufferBytes);
       int stallTimeouts = 0;
-      while (!state.aborted) {
-        // Wait if unacknowledged window exceeds 4 MB
-        while (!state.aborted &&
-            (state.sentBytes - state.ackedBytes) >= maxUnackedWindow) {
-          final prevAcked = state.ackedBytes;
-          final waiter = Completer<void>();
-          state.ackCompleter = waiter;
-          bool timedOut = false;
-          await waiter.future.timeout(
-            const Duration(seconds: 8),
-            onTimeout: () {
-              timedOut = true;
-            },
-          );
-          if (identical(state.ackCompleter, waiter)) {
-            state.ackCompleter = null;
-          }
-          if (timedOut && state.ackedBytes == prevAcked) {
-            stallTimeouts += 1;
-            if (stallTimeouts >= 3) {
-              throw Exception('Peer stopped acknowledging file chunks');
-            }
-          } else {
-            stallTimeouts = 0;
-          }
-        }
-        if (state.aborted) break;
+      int chunksSent = 0;
 
-        final readCount = await raf.readInto(buffer);
+      while (!state.aborted) {
+        final readCount = await raf.readInto(readBuffer);
         if (readCount <= 0) break;
 
-        final frame = Uint8List(4 + readCount)
-          ..setRange(0, 4, headerBytes)
-          ..setRange(4, 4 + readCount, buffer, 0);
+        int offset = 0;
+        while (offset < readCount && !state.aborted) {
+          // Wait if unacknowledged bytes reach the negotiated flow window
+          while (!state.aborted &&
+              (state.sentBytes - state.ackedBytes) >= effectiveWindow) {
+            final prevAcked = state.ackedBytes;
+            final waiter = Completer<void>();
+            state.ackCompleter = waiter;
+            bool timedOut = false;
+            await waiter.future.timeout(
+              const Duration(seconds: 8),
+              onTimeout: () {
+                timedOut = true;
+              },
+            );
+            if (identical(state.ackCompleter, waiter)) {
+              state.ackCompleter = null;
+            }
+            if (timedOut && state.ackedBytes == prevAcked) {
+              stallTimeouts += 1;
+              if (stallTimeouts >= 3) {
+                throw Exception('Peer stopped acknowledging file chunks');
+              }
+            } else {
+              stallTimeouts = 0;
+            }
+          }
+          if (state.aborted) break;
 
-        fileDc.send(RTCDataChannelMessage.fromBinary(frame));
-        state.sentBytes += readCount;
+          if (fileDc.state != RTCDataChannelState.RTCDataChannelOpen) {
+            throw Exception('Data channel closed');
+          }
 
-        // Gentle pacing for SCTP stability across large files
-        if ((state.sentBytes ~/ binChunkBytes) % 8 == 0) {
-          await Future.delayed(const Duration(milliseconds: 2));
-        }
+          final remaining = readCount - offset;
+          final chunkLen =
+              remaining < binChunkBytes ? remaining : binChunkBytes;
 
-        final now = DateTime.now();
-        final ms = now.difference(lastSpeedAt).inMilliseconds;
-        if (ms >= 350 || state.sentBytes >= totalBytes) {
-          final dt = ms <= 0 ? 0.001 : ms / 1000.0;
-          final bps = (state.sentBytes - lastSpeedBytes) / dt;
-          lastSpeedAt = now;
-          lastSpeedBytes = state.sentBytes;
-          onTransferProgress?.call(
-            transferId,
-            peerId,
-            fileName,
-            mimeType,
-            scope == 'dm' ? peerId : 'room',
-            state.sentBytes,
-            totalBytes,
-            bps,
-            false,
-            false,
-            filePath,
-            null,
-          );
+          final frame = Uint8List(4 + chunkLen)
+            ..setRange(0, 4, headerBytes)
+            ..setRange(4, 4 + chunkLen, readBuffer, offset);
+
+          fileDc.send(RTCDataChannelMessage.fromBinary(frame));
+          offset += chunkLen;
+          state.sentBytes += chunkLen;
+          chunksSent += 1;
+
+          // Check native SCTP queue only every 8 chunks (480 KB); no artificial delay on fast links
+          if (chunksSent % 8 == 0) {
+            await _waitForBufferedAmount(fileDc, state);
+          }
+
+          final now = DateTime.now();
+          final ms = now.difference(lastSpeedAt).inMilliseconds;
+          if (ms >= 350 || state.sentBytes >= totalBytes) {
+            final dt = ms <= 0 ? 0.001 : ms / 1000.0;
+            final bps = (state.sentBytes - lastSpeedBytes) / dt;
+            lastSpeedAt = now;
+            lastSpeedBytes = state.sentBytes;
+            onTransferProgress?.call(
+              transferId,
+              peerId,
+              fileName,
+              mimeType,
+              scope == 'dm' ? peerId : 'room',
+              state.sentBytes,
+              totalBytes,
+              bps,
+              false,
+              false,
+              filePath,
+              null,
+            );
+          }
         }
       }
 
@@ -1538,11 +1652,21 @@ class WebRtcService {
         return false;
       }
 
+      if (fileDc.state != RTCDataChannelState.RTCDataChannelOpen) {
+        throw Exception('Data channel closed before finishing');
+      }
+
       // Send 0-byte EOF marker: just the 4-byte streamId
       fileDc.send(RTCDataChannelMessage.fromBinary(headerBytes));
 
-      final done = await state.doneCompleter!.future
-          .timeout(const Duration(seconds: 20), onTimeout: () => true);
+      bool doneTimedOut = false;
+      final done = await state.doneCompleter!.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () {
+          doneTimedOut = true;
+          return false;
+        },
+      );
 
       onTransferProgress?.call(
         transferId,
@@ -1550,13 +1674,17 @@ class WebRtcService {
         fileName,
         mimeType,
         scope == 'dm' ? peerId : 'room',
-        totalBytes,
+        done ? totalBytes : state.sentBytes,
         totalBytes,
         0,
         false,
         done,
         filePath,
-        done ? null : 'Transfer cancelled',
+        done
+            ? null
+            : (doneTimedOut
+                ? 'Timed out waiting for receiver confirmation'
+                : (state.cancelReason ?? 'Transfer cancelled')),
       );
       return done;
     } catch (e) {
@@ -1643,8 +1771,10 @@ class WebRtcService {
         .where((k) => k.startsWith('$peerId:'))
         .toList()) {
       final c = _pendingBinReady.remove(key);
+      _pendingBinWindow.remove(key);
       if (c != null && !c.isCompleted) c.complete(null);
     }
+    _pendingBinWindow.removeWhere((k, _) => k.startsWith('$peerId:'));
 
     final s = _sessions.remove(peerId);
     remoteStreams.remove(peerId);
