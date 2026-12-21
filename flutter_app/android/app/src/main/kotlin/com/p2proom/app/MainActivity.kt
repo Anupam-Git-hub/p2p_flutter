@@ -109,6 +109,7 @@ class MainActivity : FlutterActivity() {
                     val body = call.argument<String>("body") ?: "Encrypted P2P session running"
                     val inCall = call.argument<Boolean>("inCall") ?: false
                     val micMuted = call.argument<Boolean>("micMuted") ?: false
+                    val locationSharing = call.argument<Boolean>("locationSharing") ?: false
                     lastInCall = inCall
                     lastCallMuted = micMuted
                     val intent = Intent(this, P2pForegroundService::class.java).apply {
@@ -117,6 +118,7 @@ class MainActivity : FlutterActivity() {
                         putExtra("body", body)
                         putExtra("inCall", inCall)
                         putExtra("micMuted", micMuted)
+                        putExtra("locationSharing", locationSharing)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -184,52 +186,6 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
-                "setMediaProjectionForeground" -> {
-                    val active = call.argument<Boolean>("active") ?: false
-                    if (!active) {
-                        try {
-                            stopService(Intent(this, ScreenShareService::class.java))
-                        } catch (_: Throwable) {
-                        }
-                        result.success(true)
-                        return@setMethodCallHandler
-                    }
-                    val title = call.argument<String>("title") ?: "Sharing screen · P2P Room"
-                    val body = call.argument<String>("body")
-                        ?: "Screen share active in your encrypted P2P call"
-                    if (ScreenShareService.isRunning) {
-                        result.success(true)
-                        return@setMethodCallHandler
-                    }
-                    val token = ScreenShareService.nextToken()
-                    val replied = AtomicBoolean(false)
-                    val handler = Handler(Looper.getMainLooper())
-                    lateinit var timeoutRunnable: Runnable
-                    val finish: (Boolean, String?) -> Unit = { ok, _ ->
-                        if (replied.compareAndSet(false, true)) {
-                            handler.removeCallbacks(timeoutRunnable)
-                            ScreenShareService.clearPending(token)
-                            runOnUiThread { result.success(ok) }
-                        }
-                    }
-                    timeoutRunnable = Runnable { finish(false, null) }
-                    ScreenShareService.registerPending(token, finish)
-                    handler.postDelayed(timeoutRunnable, 3000)
-                    val intent = Intent(this, ScreenShareService::class.java).apply {
-                        putExtra(ScreenShareService.EXTRA_TOKEN, token)
-                        putExtra("title", title)
-                        putExtra("body", body)
-                    }
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent)
-                        } else {
-                            startService(intent)
-                        }
-                    } catch (_: Throwable) {
-                        finish(false, null)
-                    }
-                }
                 "stopForegroundService" -> {
                     lastInCall = false
                     lastCallMuted = false
@@ -249,9 +205,6 @@ class MainActivity : FlutterActivity() {
                             lastInCall = call.argument<Boolean>("inCall") ?: lastInCall
                             lastCallMuted = call.argument<Boolean>("micMuted") ?: lastCallMuted
                             val entered = enterPictureInPictureMode(buildPipParams())
-                            if (entered) {
-                                methodChannel?.invokeMethod("onPipModeChanged", true)
-                            }
                             result.success(entered)
                         } catch (_: Throwable) {
                             result.success(false)
@@ -266,6 +219,21 @@ class MainActivity : FlutterActivity() {
                 "setAudioOutput" -> {
                     val route = call.argument<String>("route") ?: "speaker"
                     result.success(applyAudioOutput(route))
+                }
+                "resetAudioMode" -> {
+                    result.success(resetAudioMode())
+                }
+                "copyContentUriToFile" -> {
+                    val uriStr = call.argument<String>("uri")
+                    val destPath = call.argument<String>("destPath")
+                    if (uriStr.isNullOrBlank() || destPath.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        val ok = copyUriToFile(uriStr, destPath)
+                        runOnUiThread { result.success(ok) }
+                    }.start()
                 }
                 "clearTransientCaches" -> {
                     Thread {
@@ -362,8 +330,10 @@ class MainActivity : FlutterActivity() {
                     }
 
                     Thread {
+                        var stagedToCleanup: File? = null
                         try {
-                            val contentUri = getShareableContentUri(srcFile, cleanName)
+                            val (contentUri, stagedFile) = getShareableContentUri(srcFile, cleanName)
+                            stagedToCleanup = stagedFile
                             val primaryIntent = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(contentUri, mime)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -433,6 +403,12 @@ class MainActivity : FlutterActivity() {
                                     }
                                 }
 
+                                try {
+                                    stagedToCleanup?.delete()
+                                    stagedToCleanup?.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                                } catch (_: Throwable) {
+                                }
+
                                 result.success(
                                     hashMapOf<String, Any?>(
                                         "ok" to false,
@@ -441,6 +417,11 @@ class MainActivity : FlutterActivity() {
                                 )
                             }
                         } catch (t: Throwable) {
+                            try {
+                                stagedToCleanup?.delete()
+                                stagedToCleanup?.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                            } catch (_: Throwable) {
+                            }
                             runOnUiThread {
                                 result.success(
                                     hashMapOf<String, Any?>(
@@ -592,12 +573,19 @@ class MainActivity : FlutterActivity() {
                     if (!routed) {
                         @Suppress("DEPRECATION")
                         am.isSpeakerphoneOn = false
-                        @Suppress("DEPRECATION")
-                        am.startBluetoothSco()
-                        @Suppress("DEPRECATION")
-                        am.isBluetoothScoOn = true
                         val state = queryAudioOutputs()
-                        if (state["bluetoothAvailable"] != true) {
+                        if (state["bluetoothAvailable"] == true) {
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                @Suppress("DEPRECATION")
+                                am.startBluetoothSco()
+                                @Suppress("DEPRECATION")
+                                am.isBluetoothScoOn = true
+                            } else {
+                                // Only A2DP sink is connected (no SCO/BLE voice profile available)
+                                applied = "earpiece"
+                                error = "Bluetooth device supports media only, not voice calls"
+                            }
+                        } else {
                             applied = "earpiece"
                             error = "No Bluetooth audio device connected"
                         }
@@ -662,6 +650,76 @@ class MainActivity : FlutterActivity() {
         info["ok"] = (error == null)
         if (error != null) info["error"] = error
         return info
+    }
+
+    private fun resetAudioMode(): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    am.clearCommunicationDevice()
+                } catch (_: Throwable) {
+                }
+            }
+            try {
+                @Suppress("DEPRECATION")
+                am.stopBluetoothSco()
+                @Suppress("DEPRECATION")
+                am.isBluetoothScoOn = false
+            } catch (_: Throwable) {
+            }
+            try {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            } catch (_: Throwable) {
+            }
+            am.mode = AudioManager.MODE_NORMAL
+            activeAudioRoute = "speaker"
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun copyUriToFile(uriStr: String, destPath: String): Boolean {
+        return try {
+            val uri = Uri.parse(uriStr)
+            val destFile = File(destPath)
+            destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            if (uri.scheme == "content") {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buf = ByteArray(512 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                        }
+                        output.flush()
+                    }
+                } ?: return false
+                true
+            } else {
+                val src = if (uri.scheme == "file") File(uri.path ?: uriStr) else File(uriStr)
+                if (!src.exists() || !src.isFile) return false
+                if (src.absolutePath != destFile.absolutePath) {
+                    FileInputStream(src).use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            val buf = ByteArray(512 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                }
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun sanitizeDisplayFileName(raw: String): String {
@@ -733,18 +791,21 @@ class MainActivity : FlutterActivity() {
         return "application/octet-stream"
     }
 
-    private fun getShareableContentUri(srcFile: File, cleanName: String): Uri {
+    private fun getShareableContentUri(srcFile: File, cleanName: String): Pair<Uri, File?> {
         val authority = "$packageName.p2pfileprovider"
         val maxStageBytes = 150L * 1024L * 1024L
         if (srcFile.length() > maxStageBytes && !cleanName.lowercase().endsWith(".apk")) {
             try {
-                return FileProvider.getUriForFile(this, authority, srcFile)
+                return Pair(FileProvider.getUriForFile(this, authority, srcFile), null)
             } catch (_: Throwable) {
             }
         }
         val openCacheRoot = File(cacheDir, "open_cache")
         if (!openCacheRoot.exists()) openCacheRoot.mkdirs()
-        val keyDir = File(openCacheRoot, srcFile.name.hashCode().toUInt().toString(16))
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${srcFile.absolutePath}:${srcFile.length()}:${srcFile.lastModified()}".toByteArray(Charsets.UTF_8))
+        val key = digest.take(12).joinToString("") { "%02x".format(it) }
+        val keyDir = File(openCacheRoot, key)
         if (!keyDir.exists()) keyDir.mkdirs()
         val stagedFile = File(keyDir, cleanName)
         if (!stagedFile.exists() || stagedFile.length() != srcFile.length()) {
@@ -760,7 +821,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        return FileProvider.getUriForFile(this, authority, stagedFile)
+        return Pair(FileProvider.getUriForFile(this, authority, stagedFile), stagedFile)
     }
 
     private fun saveFileToPublicDownloads(srcFile: File, fileName: String, mime: String): String {

@@ -69,7 +69,7 @@ const BUILD_STEPS = [
   {
     step: '03',
     title: 'Download release artifacts',
-    note: 'Grab p2p-room-android-apk (arm64-v8a split APK + universal APK) from the finished run.',
+    note: 'Grab p2p-room-android-apk (per-ABI split APKs: arm64-v8a, armeabi-v7a, x86_64) from the finished run.',
   },
   {
     step: '04',

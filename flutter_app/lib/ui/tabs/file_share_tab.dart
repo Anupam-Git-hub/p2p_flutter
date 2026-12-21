@@ -140,9 +140,10 @@ class _FileShareTabState extends State<FileShareTab> {
     final isNearby = c.signalingMode == SignalingMode.nearby;
     final nearbyDevices = c.signaling.nearby.discovered.values.toList();
     final transferList = c.transfers.values.toList().reversed.toList();
-    if (_targetPeerOrRoom != 'room' && !c.peers.containsKey(_targetPeerOrRoom)) {
-      _targetPeerOrRoom = 'room';
-    }
+    final effectiveTarget =
+        (_targetPeerOrRoom != 'room' && c.peers.containsKey(_targetPeerOrRoom))
+            ? _targetPeerOrRoom
+            : 'room';
 
     final streamTone = isNearby ? AppTheme.info : AppTheme.accentText(isDark);
 
@@ -313,9 +314,8 @@ class _FileShareTabState extends State<FileShareTab> {
                 const SizedBox(height: 12),
                 if (c.peers.isNotEmpty)
                   DropdownButtonFormField<String>(
-                    initialValue: c.peers.containsKey(_targetPeerOrRoom)
-                        ? _targetPeerOrRoom
-                        : 'room',
+                    key: ValueKey<String>(effectiveTarget),
+                    initialValue: effectiveTarget,
                     dropdownColor: Theme.of(context).colorScheme.surface,
                     style: Theme.of(context).textTheme.bodyMedium,
                     decoration: const InputDecoration(labelText: 'Recipient'),

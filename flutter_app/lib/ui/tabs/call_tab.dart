@@ -26,6 +26,8 @@ class _CallTabState extends State<CallTab> {
   final Map<String, bool> _tileFitContain = {};
   bool _localInitialized = false;
   bool _disposed = false;
+  bool _syncing = false;
+  bool _syncPending = false;
 
   // Movable / reorderable tile state
   final List<String> _tileOrder = [];
@@ -84,60 +86,72 @@ class _CallTabState extends State<CallTab> {
 
   Future<void> _syncStreams() async {
     if (_disposed) return;
-    bool changed = false;
-    final activeLocal = widget.controller.webrtc.isScreenSharing
-        ? widget.controller.webrtc.screenStream
-        : widget.controller.webrtc.localStream;
-    if (_localInitialized && _localRenderer.srcObject != activeLocal) {
-      try {
-        if (_localRenderer.srcObject != null) {
-          _localRenderer.srcObject = null;
-        }
-        _localRenderer.srcObject = activeLocal;
-      } catch (_) {}
-      changed = true;
+    if (_syncing) {
+      _syncPending = true;
+      return;
     }
-
-    final streams = widget.controller.webrtc.remoteStreams;
-    for (final pid in _remoteRenderers.keys.toList()) {
-      if (!streams.containsKey(pid)) {
-        final old = _remoteRenderers.remove(pid);
-        _tileOrder.remove(pid);
-        if (_pinnedPeerId == pid) _pinnedPeerId = null;
-        try {
-          await old?.dispose();
-        } catch (_) {}
-        changed = true;
-      }
-    }
-    for (final entry in streams.entries) {
-      if (_disposed) return;
-      var r = _remoteRenderers[entry.key];
-      if (r == null) {
-        r = RTCVideoRenderer();
-        try {
-          await r.initialize();
-        } catch (_) {
-          continue;
-        }
-        if (_disposed) {
+    _syncing = true;
+    try {
+      do {
+        _syncPending = false;
+        bool changed = false;
+        final activeLocal = widget.controller.webrtc.isScreenSharing
+            ? widget.controller.webrtc.screenStream
+            : widget.controller.webrtc.localStream;
+        if (_localInitialized && _localRenderer.srcObject != activeLocal) {
           try {
-            await r.dispose();
+            if (_localRenderer.srcObject != null) {
+              _localRenderer.srcObject = null;
+            }
+            _localRenderer.srcObject = activeLocal;
           } catch (_) {}
-          return;
+          changed = true;
         }
-        _remoteRenderers[entry.key] = r;
-        if (!_tileOrder.contains(entry.key)) {
-          _tileOrder.add(entry.key);
+
+        final streams = widget.controller.webrtc.remoteStreams;
+        for (final pid in _remoteRenderers.keys.toList()) {
+          if (!streams.containsKey(pid)) {
+            final old = _remoteRenderers.remove(pid);
+            _tileOrder.remove(pid);
+            if (_pinnedPeerId == pid) _pinnedPeerId = null;
+            try {
+              await old?.dispose();
+            } catch (_) {}
+            changed = true;
+          }
         }
-        changed = true;
-      }
-      if (r.srcObject != entry.value) {
-        r.srcObject = entry.value;
-        changed = true;
-      }
+        for (final entry in streams.entries) {
+          if (_disposed) return;
+          var r = _remoteRenderers[entry.key];
+          if (r == null) {
+            r = RTCVideoRenderer();
+            try {
+              await r.initialize();
+            } catch (_) {
+              continue;
+            }
+            if (_disposed) {
+              try {
+                await r.dispose();
+              } catch (_) {}
+              return;
+            }
+            _remoteRenderers[entry.key] = r;
+            if (!_tileOrder.contains(entry.key)) {
+              _tileOrder.add(entry.key);
+            }
+            changed = true;
+          }
+          if (r.srcObject != entry.value) {
+            r.srcObject = entry.value;
+            changed = true;
+          }
+        }
+        if (changed && mounted && !_disposed) setState(() {});
+      } while (_syncPending && !_disposed);
+    } finally {
+      _syncing = false;
     }
-    if (changed && mounted && !_disposed) setState(() {});
   }
 
   @override
@@ -1651,11 +1665,12 @@ class _CallTabState extends State<CallTab> {
   ) async {
     await showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => ListenableBuilder(
-        listenable: c,
-        builder: (_, __) {
-          final isDark = Theme.of(ctx).brightness == Brightness.dark;
-          return SafeArea(
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => ListenableBuilder(
+          listenable: c,
+          builder: (_, __) {
+            final isDark = Theme.of(ctx).brightness == Brightness.dark;
+            return SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
               child: Column(
@@ -1748,19 +1763,24 @@ class _CallTabState extends State<CallTab> {
                         _defaultFitAll = v;
                         _tileFitContain.clear();
                       });
+                      setSheetState(() {});
                     },
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Mirror self camera'),
                     value: _mirrorLocal,
-                    onChanged: (v) => setState(() => _mirrorLocal = v),
+                    onChanged: (v) {
+                      setState(() => _mirrorLocal = v);
+                      setSheetState(() {});
+                    },
                   ),
                 ],
               ),
             ),
           );
-        },
+          },
+        ),
       ),
     );
   }

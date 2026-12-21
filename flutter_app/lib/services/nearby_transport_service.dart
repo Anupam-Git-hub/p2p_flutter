@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -45,10 +46,15 @@ class NearbyTransportService {
   final Map<String, String> _endpointToPeerId = {};
   final Map<String, String> _peerIdToEndpoint = {};
 
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.p2proom.app/native');
+
   // Nearby incoming file metadata awaiting payload arrival
   // payloadId -> {transferId, fileName, totalBytes, thread, mimeType, peerId}
   final Map<int, Map<String, dynamic>> _pendingIncomingPayloads = {};
-  final Map<int, File> _activeIncomingTempFiles = {};
+  final Map<int, String> _activeIncomingTempUris = {};
+  final Map<int, ({String peerId, String uri, int totalBytes})>
+      _completedWithoutMeta = {};
   // outgoing payloadId -> {transferId, peerId, fileName, totalBytes}
   final Map<int, Map<String, dynamic>> _activeOutgoingPayloads = {};
 
@@ -109,6 +115,7 @@ class NearbyTransportService {
         onEndpointFound: (endpointId, endpointName, serviceId) {
           final parsed = _parseAdvertiseName(endpointName);
           if (parsed.peerId == _myPeerId) return;
+          if (parsed.room.isNotEmpty && parsed.room != _roomTag) return;
           discovered[endpointId] = DiscoveredNearbyDevice(
             endpointId: endpointId,
             peerId: parsed.peerId.isEmpty ? endpointId : parsed.peerId,
@@ -161,7 +168,8 @@ class NearbyTransportService {
     _endpointToPeerId.clear();
     _peerIdToEndpoint.clear();
     _pendingIncomingPayloads.clear();
-    _activeIncomingTempFiles.clear();
+    _activeIncomingTempUris.clear();
+    _completedWithoutMeta.clear();
     _activeOutgoingPayloads.clear();
     onDevicesChanged?.call();
   }
@@ -204,6 +212,12 @@ class NearbyTransportService {
 
   void _handleNearbyConnectionInit(String endpointId, ConnectionInfo info) async {
     final parsed = _parseAdvertiseName(info.endpointName);
+    if (parsed.room.isNotEmpty && parsed.room != _roomTag) {
+      try {
+        await _nearby.rejectConnection(endpointId);
+      } catch (_) {}
+      return;
+    }
     final peerId = parsed.peerId.isEmpty ? endpointId : parsed.peerId;
     _endpointToPeerId[endpointId] = peerId;
     _peerIdToEndpoint[peerId] = endpointId;
@@ -364,14 +378,18 @@ class NearbyTransportService {
         .toList();
     for (final payloadId in matchingIds) {
       final meta = map.remove(payloadId);
-      final tempFile =
-          isIncoming ? _activeIncomingTempFiles.remove(payloadId) : null;
+      final tempUri =
+          isIncoming ? _activeIncomingTempUris.remove(payloadId) : null;
+      _completedWithoutMeta.remove(payloadId);
       try {
         await _nearby.cancelPayload(payloadId);
       } catch (_) {}
-      if (tempFile != null) {
+      if (tempUri != null && !tempUri.startsWith('content://')) {
         try {
-          if (await tempFile.exists()) await tempFile.delete();
+          final f = File(tempUri.startsWith('file://')
+              ? Uri.parse(tempUri).toFilePath()
+              : tempUri);
+          if (await f.exists()) await f.delete();
         } catch (_) {}
       }
       if (meta != null) {
@@ -390,6 +408,54 @@ class NearbyTransportService {
     }
   }
 
+  Future<String?> _materializeIncomingUri(
+    String tempUri,
+    int payloadId,
+    Map<String, dynamic> inMeta,
+  ) async {
+    final rawName =
+        (inMeta['fileName'] as String?) ?? 'received_$payloadId';
+    final safeName = rawName
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll('..', '_')
+        .trim();
+    final fileName = safeName.isEmpty ? 'received_$payloadId' : safeName;
+    final dir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
+    if (!await saveDir.exists()) await saveDir.create(recursive: true);
+    final targetPath = p.join(
+      saveDir.path,
+      '${DateTime.now().millisecondsSinceEpoch}_$fileName',
+    );
+
+    if (tempUri.startsWith('content://')) {
+      try {
+        final ok = await _nativeChannel.invokeMethod<bool>(
+          'copyContentUriToFile',
+          <String, dynamic>{'uri': tempUri, 'destPath': targetPath},
+        );
+        if (ok == true) return targetPath;
+      } catch (_) {}
+      return null;
+    }
+
+    final srcPath = tempUri.startsWith('file://')
+        ? Uri.parse(tempUri).toFilePath()
+        : tempUri;
+    final srcFile = File(srcPath);
+    if (!await srcFile.exists()) return null;
+    try {
+      await srcFile.rename(targetPath);
+      return targetPath;
+    } catch (_) {
+      await srcFile.copy(targetPath);
+      try {
+        if (await srcFile.exists()) await srcFile.delete();
+      } catch (_) {}
+      return targetPath;
+    }
+  }
+
   void _onPayloadReceived(String endpointId, Payload payload) {
     final peerId = _endpointToPeerId[endpointId] ?? endpointId;
     if (payload.type == PayloadType.BYTES && payload.bytes != null) {
@@ -399,10 +465,33 @@ class NearbyTransportService {
           if (decoded['type'] == 'nearby-file-meta') {
             final pid = decoded['payloadId'];
             if (pid is int) {
-              _pendingIncomingPayloads[pid] = {
+              final meta = <String, dynamic>{
                 ...decoded,
                 'peerId': peerId,
               };
+              final earlyDone = _completedWithoutMeta.remove(pid);
+              if (earlyDone != null) {
+                unawaited(() async {
+                  final savedPath = await _materializeIncomingUri(
+                    earlyDone.uri,
+                    pid,
+                    meta,
+                  );
+                  onFileProgress?.call(
+                    (meta['transferId'] as String?) ?? 'nb_$pid',
+                    peerId,
+                    (meta['fileName'] as String?) ?? 'Incoming file',
+                    earlyDone.totalBytes,
+                    (meta['size'] as int?) ?? earlyDone.totalBytes,
+                    true,
+                    savedPath != null,
+                    savedPath,
+                    savedPath == null ? 'Could not save Nearby file' : null,
+                  );
+                }());
+              } else {
+                _pendingIncomingPayloads[pid] = meta;
+              }
             }
           } else {
             onJsonMessage?.call(peerId, endpointId, decoded);
@@ -410,8 +499,7 @@ class NearbyTransportService {
         }
       } catch (_) {}
     } else if (payload.type == PayloadType.FILE && payload.uri != null) {
-      final f = File(payload.uri!);
-      _activeIncomingTempFiles[payload.id] = f;
+      _activeIncomingTempUris[payload.id] = payload.uri!;
     }
   }
 
@@ -448,31 +536,25 @@ class NearbyTransportService {
       String? finalPath;
 
       if (done) {
-        final tempFile = _activeIncomingTempFiles.remove(update.id);
-        final rawName =
-            (inMeta['fileName'] as String?) ?? 'received_${update.id}';
-        final safeName = rawName
-            .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
-            .replaceAll('..', '_')
-            .trim();
-        final fileName = safeName.isEmpty ? 'received_${update.id}' : safeName;
-        if (tempFile != null && await tempFile.exists()) {
-          final dir = await getApplicationDocumentsDirectory();
-          final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
-          if (!await saveDir.exists()) await saveDir.create(recursive: true);
-          final targetPath = p.join(
-            saveDir.path,
-            '${DateTime.now().millisecondsSinceEpoch}_$fileName',
-          );
-          await tempFile.copy(targetPath);
-          finalPath = targetPath;
+        final tempUri = _activeIncomingTempUris.remove(update.id);
+        if (tempUri != null) {
+          finalPath = await _materializeIncomingUri(tempUri, update.id, inMeta);
         }
         _pendingIncomingPayloads.remove(update.id);
       } else if (failed) {
         _pendingIncomingPayloads.remove(update.id);
-        _activeIncomingTempFiles.remove(update.id);
+        final tempUri = _activeIncomingTempUris.remove(update.id);
+        if (tempUri != null && !tempUri.startsWith('content://')) {
+          try {
+            final f = File(tempUri.startsWith('file://')
+                ? Uri.parse(tempUri).toFilePath()
+                : tempUri);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
       }
 
+      final saveFailed = done && finalPath == null;
       onFileProgress?.call(
         (inMeta['transferId'] as String?) ?? 'nb_${update.id}',
         peerId,
@@ -480,10 +562,25 @@ class NearbyTransportService {
         update.bytesTransferred,
         (inMeta['size'] as int?) ?? update.totalBytes,
         true,
-        done,
+        done && !saveFailed,
         finalPath,
-        failed ? 'Nearby receive failed' : null,
+        failed
+            ? 'Nearby receive failed'
+            : (saveFailed ? 'Could not save Nearby file' : null),
       );
+    } else if (update.status == PayloadStatus.SUCCESS) {
+      final tempUri = _activeIncomingTempUris.remove(update.id);
+      if (tempUri != null) {
+        _completedWithoutMeta[update.id] = (
+          peerId: peerId,
+          uri: tempUri,
+          totalBytes: update.totalBytes,
+        );
+      }
+    } else if (update.status == PayloadStatus.FAILURE ||
+        update.status == PayloadStatus.CANCELED) {
+      _activeIncomingTempUris.remove(update.id);
+      _completedWithoutMeta.remove(update.id);
     }
   }
 
@@ -504,9 +601,12 @@ class NearbyTransportService {
         _lanWsServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
       }
       _lanWsPort = _lanWsServer!.port;
-      _lanWsServer!.transform(WebSocketTransformer()).listen((WebSocket ws) {
-        _attachLanSocket(ws);
-      });
+      _lanWsServer!.transform(WebSocketTransformer()).listen(
+        (WebSocket ws) {
+          _attachLanSocket(ws);
+        },
+        onError: (_) {},
+      );
 
       try {
         _udpSocket = await RawDatagramSocket.bind(
@@ -557,6 +657,21 @@ class NearbyTransportService {
             if (_myPeerId.compareTo(pid) < 0) {
               connectToDiscovered(discovered[key]!);
             }
+          } else if (existing.host != dg.address.address ||
+              existing.port != port ||
+              existing.displayName != name) {
+            discovered[key] = DiscoveredNearbyDevice(
+              endpointId: key,
+              peerId: pid,
+              displayName: name,
+              mediumLabel: 'Same Wi-Fi / Hotspot (${dg.address.address})',
+              isLanPeer: true,
+              host: dg.address.address,
+              port: port,
+              connected: existing.connected,
+              connecting: existing.connecting,
+            );
+            onDevicesChanged?.call();
           }
         } catch (_) {}
       });
@@ -589,26 +704,42 @@ class NearbyTransportService {
     String? remoteNameHint,
   }) {
     String? remotePeerId = remotePeerIdHint;
-    ws.add(jsonEncode({
-      'type': 'nearby-hello',
-      'id': _myPeerId,
-      'name': _myName,
-    }));
+    bool notifiedConnected = false;
+    try {
+      ws.add(jsonEncode({
+        'type': 'nearby-hello',
+        'id': _myPeerId,
+        'name': _myName,
+      }));
+    } catch (_) {}
 
-    if (remotePeerId != null) {
-      _lanSockets[remotePeerId] = ws;
-      final dev = discovered['lan:$remotePeerId'];
+    void registerPeer(String pid, String name) {
+      final prev = _lanSockets[pid];
+      if (prev != null && !identical(prev, ws)) {
+        try {
+          prev.close();
+        } catch (_) {}
+      }
+      _lanSockets[pid] = ws;
+      final dev = discovered['lan:$pid'];
       if (dev != null) {
         dev.connecting = false;
         dev.connected = true;
         onDevicesChanged?.call();
       }
-      onPeerConnected?.call(
-        remotePeerId,
-        remoteNameHint ?? 'Wi-Fi Peer',
-        'lan:$remotePeerId',
-        'Wi-Fi / Hotspot LAN',
-      );
+      if (!notifiedConnected) {
+        notifiedConnected = true;
+        onPeerConnected?.call(
+          pid,
+          name,
+          'lan:$pid',
+          'Wi-Fi / Hotspot LAN',
+        );
+      }
+    }
+
+    if (remotePeerId != null) {
+      registerPeer(remotePeerId!, remoteNameHint ?? 'Wi-Fi Peer');
     }
 
     ws.listen(
@@ -617,28 +748,18 @@ class NearbyTransportService {
           final msg = jsonDecode(raw as String);
           if (msg is! Map<String, dynamic>) return;
           if (msg['type'] == 'nearby-hello' && msg['id'] is String) {
-            remotePeerId = msg['id'] as String;
+            final newPid = msg['id'] as String;
             final name = (msg['name'] as String?) ?? 'Wi-Fi Peer';
-            _lanSockets[remotePeerId!] = ws;
-            final dev = discovered['lan:$remotePeerId'];
-            if (dev != null) {
-              dev.connecting = false;
-              dev.connected = true;
-              onDevicesChanged?.call();
-            }
-            onPeerConnected?.call(
-              remotePeerId!,
-              name,
-              'lan:$remotePeerId',
-              'Wi-Fi / Hotspot LAN',
-            );
+            remotePeerId = newPid;
+            registerPeer(newPid, name);
           } else if (remotePeerId != null) {
             onJsonMessage?.call(remotePeerId!, 'lan:$remotePeerId', msg);
           }
         } catch (_) {}
       },
       onDone: () {
-        if (remotePeerId != null) {
+        if (remotePeerId != null &&
+            identical(_lanSockets[remotePeerId], ws)) {
           _lanSockets.remove(remotePeerId);
           final dev = discovered['lan:$remotePeerId'];
           if (dev != null) {
@@ -649,14 +770,29 @@ class NearbyTransportService {
           onPeerDisconnected?.call(remotePeerId!);
         }
       },
-      onError: (_) {},
+      onError: (_) {
+        if (remotePeerId != null &&
+            identical(_lanSockets[remotePeerId], ws)) {
+          _lanSockets.remove(remotePeerId);
+          final dev = discovered['lan:$remotePeerId'];
+          if (dev != null) {
+            dev.connected = false;
+            dev.connecting = false;
+            onDevicesChanged?.call();
+          }
+          onPeerDisconnected?.call(remotePeerId!);
+        }
+      },
     );
   }
 
   ({String name, String peerId, String room}) _parseAdvertiseName(String raw) {
     final parts = raw.split('|');
     if (parts.length >= 3) {
-      return (name: parts[0], peerId: parts[1], room: parts[2]);
+      final room = parts.last;
+      final peerId = parts[parts.length - 2];
+      final name = parts.sublist(0, parts.length - 2).join('|');
+      return (name: name, peerId: peerId, room: room);
     }
     return (name: raw, peerId: '', room: '');
   }

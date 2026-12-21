@@ -109,7 +109,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
       return;
     }
     setState(() => _nameError = false);
-    widget.controller.videoQuality = _selectedQuality;
+    await widget.controller.setQuality(_selectedQuality);
 
     await widget.controller.joinRoom(
       name: name,
@@ -264,7 +264,6 @@ class _LobbyScreenState extends State<LobbyScreen> {
                           onTap: () {
                             setState(() {
                               _selectedMode = m;
-                              widget.controller.signalingMode = m;
                             });
                             Navigator.pop(ctx);
                           },

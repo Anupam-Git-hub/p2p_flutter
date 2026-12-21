@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
 import '../../services/crypto_service.dart';
 import '../theme/app_theme.dart';
@@ -94,12 +94,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
 
     try {
       if (type == 'o') {
-        widget.controller.peers[peerId] = PeerInfo(
-          id: peerId,
-          name: name,
-          via: {'Manual QR'},
-          transport: PeerTransportType.webrtcInternet,
-        );
+        widget.controller.registerManualPeer(peerId: peerId, name: name);
         final answerSdp = await widget.controller.webrtc
             .acceptManualOfferAndCreateAnswer(peerId, {'sdp': sdpText, 'type': 'offer'});
         final packedAnswer = CryptoService.encodeManualSignal({
@@ -116,10 +111,12 @@ class _QrPairSheetState extends State<QrPairSheet> {
         });
       } else if (type == 'a') {
         final targetId = _pendingPeerId ?? peerId;
-        widget.controller.peers[targetId] = PeerInfo(
-          id: targetId,
+        widget.controller.registerManualPeer(
+          peerId: targetId,
           name: name,
-          via: {'Manual QR'},
+          replaceTempId: _pendingPeerId != null && _pendingPeerId != targetId
+              ? _pendingPeerId
+              : null,
         );
         await widget.controller.webrtc.applyManualAnswer(
           targetId,
@@ -194,7 +191,21 @@ class _QrPairSheetState extends State<QrPairSheet> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => setState(() => _scanning = !_scanning),
+                    onPressed: () async {
+                      if (_scanning) {
+                        setState(() => _scanning = false);
+                        return;
+                      }
+                      final perm = await Permission.camera.request();
+                      if (!perm.isGranted) {
+                        if (mounted) {
+                          setState(() => _status =
+                              'Camera permission is required to scan QR codes.');
+                        }
+                        return;
+                      }
+                      if (mounted) setState(() => _scanning = true);
+                    },
                     icon: Icon(_scanning ? Icons.stop : Icons.qr_code_scanner),
                     label: Text(_scanning ? 'Close Scanner' : 'Scan Peer QR'),
                   ),
@@ -208,6 +219,15 @@ class _QrPairSheetState extends State<QrPairSheet> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                   child: MobileScanner(
+                    errorBuilder: (_, error, __) => Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'Camera unavailable: ${error.errorCode.name}',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
                     onDetect: (capture) {
                       if (_busy || !_scanning) return;
                       final code = capture.barcodes.firstOrNull?.rawValue;

@@ -164,6 +164,7 @@ class SignalingService {
           'id': _myPeerId,
           'bye': true,
         });
+        await Future.delayed(const Duration(milliseconds: 120));
       } catch (_) {}
     }
 
@@ -176,6 +177,7 @@ class SignalingService {
     _mqttClients.clear();
     _connectedMqttBrokers.clear();
     _failedMqttBrokers.clear();
+    _crypto = null;
     await nearby.stop();
 
     status = 'idle';
@@ -224,6 +226,7 @@ class SignalingService {
       _cfSub = channel.stream.listen(
         (raw) => _handleCfMessage(raw),
         onDone: () {
+          if (_disconnecting || _cfSocket != channel) return;
           _cfPingTimer?.cancel();
           if (_mode == SignalingMode.cf && _crypto != null) {
             if (_lastCfError != null && _cfAttempts >= 2) {
@@ -246,6 +249,7 @@ class SignalingService {
           }
         },
         onError: (err) {
+          if (_disconnecting || _cfSocket != channel) return;
           _cfPingTimer?.cancel();
           _lastCfError = _formatCfError(err);
           status = 'error';
@@ -255,17 +259,20 @@ class SignalingService {
       );
 
       unawaited(channel.ready.then((_) {
+        if (_disconnecting || _cfSocket != channel) return;
         _cfHadConnection = true;
         _cfAttempts = 0;
         _lastCfError = null;
         // HTML sends plain string "ping" every 25s once socket is open
         _cfPingTimer?.cancel();
         _cfPingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+          if (_disconnecting || _cfSocket != channel) return;
           try {
-            _cfSocket?.sink.add('ping');
+            channel.sink.add('ping');
           } catch (_) {}
         });
       }).catchError((err) {
+        if (_disconnecting || _cfSocket != channel) return;
         _lastCfError = _formatCfError(err);
         status = 'error';
         statusDetail = _lastCfError;
@@ -290,18 +297,20 @@ class SignalingService {
       'type': 'hello',
       'name': _myName.isEmpty ? 'Guest' : _myName,
     });
-    if (toPeerId != null) {
-      _cfSocket!.sink.add(jsonEncode({
-        'type': 'signal',
-        'to': toPeerId,
-        'payload': enc,
-      }));
-    } else {
-      _cfSocket!.sink.add(jsonEncode({
-        'type': 'broadcast',
-        'payload': enc,
-      }));
-    }
+    try {
+      if (toPeerId != null) {
+        _cfSocket!.sink.add(jsonEncode({
+          'type': 'signal',
+          'to': toPeerId,
+          'payload': enc,
+        }));
+      } else {
+        _cfSocket!.sink.add(jsonEncode({
+          'type': 'broadcast',
+          'payload': enc,
+        }));
+      }
+    } catch (_) {}
   }
 
   void _handleCfMessage(dynamic raw) {
@@ -462,7 +471,6 @@ class SignalingService {
 
       unawaited(() async {
         try {
-          await client.connect();
           client.updates?.listen((messages) {
             if (_disconnecting) return;
             for (final m in messages) {
@@ -472,6 +480,7 @@ class SignalingService {
               _handleMqttPayload(m.topic, str, cfg.name);
             }
           });
+          await client.connect();
         } catch (_) {
           if (_disconnecting) return;
           _failedMqttBrokers.add(cfg.name);
@@ -576,11 +585,13 @@ class SignalingService {
     if (_mode == SignalingMode.cf && _cfSocket != null && _crypto != null) {
       // HTML sends signal payload directly encrypted without extra 'mid' needed on CF
       final enc = CryptoService.encryptJson(_crypto!.aesKey, body);
-      _cfSocket!.sink.add(jsonEncode({
-        'type': 'signal',
-        'to': targetPeerId,
-        'payload': enc,
-      }));
+      try {
+        _cfSocket!.sink.add(jsonEncode({
+          'type': 'signal',
+          'to': targetPeerId,
+          'payload': enc,
+        }));
+      } catch (_) {}
       return;
     }
 

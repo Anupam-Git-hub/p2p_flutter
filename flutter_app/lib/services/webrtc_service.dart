@@ -132,9 +132,9 @@ class WebRtcService {
   final Map<String, Future<void>> _ensureInFlight = {};
   final Map<String, Future<void>> _signalQueues = {};
 
-  int _lastStatsOutBytes = 0;
-  int _lastStatsInBytes = 0;
-  DateTime? _lastStatsAt;
+  VideoQualityPreset _activeQuality = VideoQualityPreset.auto;
+  final Map<String, ({int outBytes, int inBytes, DateTime at})> _peerByteSamples = {};
+  Future<void> Function()? onResetAudioMode;
 
   Future<void> Function(String peerId, Map<String, dynamic> signal)? onSendSignal;
   void Function(String peerId, String state)? onPeerConnectionState;
@@ -354,24 +354,33 @@ class WebRtcService {
   }
 
   Future<CallStatsSnapshot?> collectCallStats() async {
-    if (_sessions.isEmpty) return null;
-    int totalOutBytes = 0;
-    int totalInBytes = 0;
+    if (_sessions.isEmpty) {
+      _peerByteSamples.clear();
+      return null;
+    }
+    final activeIds = _sessions.keys.toSet();
+    _peerByteSamples.removeWhere((k, _) => !activeIds.contains(k));
+
+    double totalOutKbps = 0;
+    double totalInKbps = 0;
     double? bestRttMs;
     int totalLost = 0;
     int totalRecvPackets = 0;
     String resolution = '';
     String routeLabel = '';
+    final now = DateTime.now();
 
     for (final session in _sessions.values.toList()) {
       try {
+        int peerOutBytes = 0;
+        int peerInBytes = 0;
         final reports = await session.pc.getStats();
         String? nominatedLocalId;
         for (final r in reports) {
           final v = r.values;
           if (r.type == 'outbound-rtp') {
             final b = (v['bytesSent'] as num?)?.toInt();
-            if (b != null) totalOutBytes += b;
+            if (b != null) peerOutBytes += b;
             if (v['kind'] == 'video' && resolution.isEmpty) {
               final w = (v['frameWidth'] as num?)?.toInt();
               final h = (v['frameHeight'] as num?)?.toInt();
@@ -381,7 +390,7 @@ class WebRtcService {
             }
           } else if (r.type == 'inbound-rtp') {
             final b = (v['bytesReceived'] as num?)?.toInt();
-            if (b != null) totalInBytes += b;
+            if (b != null) peerInBytes += b;
             final lost = (v['packetsLost'] as num?)?.toInt() ?? 0;
             final recv = (v['packetsReceived'] as num?)?.toInt() ?? 0;
             if (lost > 0) totalLost += lost;
@@ -409,6 +418,23 @@ class WebRtcService {
             }
           }
         }
+        final prev = _peerByteSamples[session.peerId];
+        if (prev != null) {
+          final dt = now.difference(prev.at).inMilliseconds / 1000.0;
+          if (dt > 0.2) {
+            if (peerOutBytes >= prev.outBytes) {
+              totalOutKbps += ((peerOutBytes - prev.outBytes) * 8.0) / (dt * 1000.0);
+            }
+            if (peerInBytes >= prev.inBytes) {
+              totalInKbps += ((peerInBytes - prev.inBytes) * 8.0) / (dt * 1000.0);
+            }
+          }
+        }
+        _peerByteSamples[session.peerId] = (
+          outBytes: peerOutBytes,
+          inBytes: peerInBytes,
+          at: now,
+        );
         if (nominatedLocalId != null && routeLabel.isEmpty) {
           for (final r in reports) {
             if (r.id == nominatedLocalId && r.type == 'local-candidate') {
@@ -424,30 +450,12 @@ class WebRtcService {
       } catch (_) {}
     }
 
-    final now = DateTime.now();
-    double outKbps = 0;
-    double inKbps = 0;
-    if (_lastStatsAt != null) {
-      final dt = now.difference(_lastStatsAt!).inMilliseconds / 1000.0;
-      if (dt > 0.2) {
-        if (totalOutBytes >= _lastStatsOutBytes) {
-          outKbps = ((totalOutBytes - _lastStatsOutBytes) * 8.0) / (dt * 1000.0);
-        }
-        if (totalInBytes >= _lastStatsInBytes) {
-          inKbps = ((totalInBytes - _lastStatsInBytes) * 8.0) / (dt * 1000.0);
-        }
-      }
-    }
-    _lastStatsOutBytes = totalOutBytes;
-    _lastStatsInBytes = totalInBytes;
-    _lastStatsAt = now;
-
     final totalPkts = totalRecvPackets + totalLost;
     final lossPct = totalPkts > 0 ? (totalLost * 100.0) / totalPkts : 0.0;
 
     return CallStatsSnapshot(
-      outKbps: outKbps,
-      inKbps: inKbps,
+      outKbps: totalOutKbps,
+      inKbps: totalInKbps,
       rttMs: bestRttMs?.round() ?? 0,
       packetLossPct: lossPct.clamp(0.0, 100.0),
       resolution: resolution,
@@ -476,6 +484,10 @@ class WebRtcService {
           _sendDcCaps(session.peerId);
         }
       };
+      if (dc.state == RTCDataChannelState.RTCDataChannelOpen &&
+          session.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen) {
+        _sendDcCaps(session.peerId);
+      }
       dc.onMessage = (msg) {
         if (msg.isBinary) {
           _handleBinaryFileChunk(session.peerId, msg.binary);
@@ -663,7 +675,22 @@ class WebRtcService {
 
     _incomingJsonChunks.remove(key);
     try {
-      final bytes = base64Decode(state.chunks.join());
+      final hasInnerPadding = state.chunks.length > 1 &&
+          state.chunks
+              .take(state.chunks.length - 1)
+              .any((c) => c != null && c.contains('='));
+      final Uint8List bytes;
+      if (hasInnerPadding) {
+        final builder = BytesBuilder(copy: false);
+        for (final chunk in state.chunks) {
+          if (chunk != null && chunk.isNotEmpty) {
+            builder.add(base64Decode(chunk));
+          }
+        }
+        bytes = builder.takeBytes();
+      } else {
+        bytes = base64Decode(state.chunks.join());
+      }
       final dir = await getApplicationDocumentsDirectory();
       final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
       if (!await saveDir.exists()) await saveDir.create(recursive: true);
@@ -943,7 +970,9 @@ class WebRtcService {
   Future<MediaStream> startLocalMedia({
     required bool video,
     VideoQualityPreset quality = VideoQualityPreset.auto,
+    bool forceSpeaker = false,
   }) async {
+    _activeQuality = quality;
     await stopLocalMedia();
     final constraints = <String, dynamic>{
       'audio': {
@@ -963,12 +992,17 @@ class WebRtcService {
     localStream = await navigator.mediaDevices.getUserMedia(constraints);
     micMuted = false;
     camMuted = !video;
-    try {
-      await Helper.setSpeakerphoneOn(video);
-    } catch (_) {}
+    if (forceSpeaker) {
+      try {
+        await Helper.setSpeakerphoneOn(true);
+      } catch (_) {}
+    }
 
     for (final session in _sessions.values) {
       await _replaceTracksOnPeer(session, localStream!);
+    }
+    if (video) {
+      await applyVideoQuality(_activeQuality);
     }
     return localStream!;
   }
@@ -1026,6 +1060,7 @@ class WebRtcService {
         }
         await _negotiateWithPeer(s);
       }
+      await applyVideoQuality(_activeQuality);
       return true;
     } catch (_) {
       return false;
@@ -1201,6 +1236,9 @@ class WebRtcService {
         await _negotiateWithPeer(s);
       } catch (_) {}
     }
+    if (restoreTrack != null && !camMuted) {
+      await applyVideoQuality(_activeQuality);
+    }
 
     if (onCaptureStopped != null) {
       try {
@@ -1269,6 +1307,7 @@ class WebRtcService {
   }
 
   Future<void> applyVideoQuality(VideoQualityPreset preset) async {
+    _activeQuality = preset;
     final maxBitrate = preset.maxBitrateBps;
     for (final session in _sessions.values) {
       try {
@@ -1350,6 +1389,12 @@ class WebRtcService {
     }
     micMuted = false;
     camMuted = false;
+    final resetCb = onResetAudioMode;
+    if (resetCb != null) {
+      try {
+        await resetCb();
+      } catch (_) {}
+    }
   }
 
   // =========================================================================
@@ -1442,6 +1487,10 @@ class WebRtcService {
     required bool inline,
     int resumeFromOffset = 0,
   }) async {
+    final existingInc = _incomingByTransferKey.remove('$peerId:$transferId');
+    if (existingInc != null) {
+      await _abortIncoming(existingInc, 'Replaced by new stream', preservePartial: true);
+    }
     final streamId = _nextStreamId++;
     final docsDir = await getApplicationDocumentsDirectory();
     final saveDir = Directory(p.join(docsDir.path, 'P2PRoom_Received'));
@@ -1785,7 +1834,23 @@ class WebRtcService {
           .timeout(const Duration(seconds: 12), onTimeout: () => null);
       negotiatedWindow ??= _pendingBinWindow.remove(key);
       _pendingBinReady.remove(key);
-      if (streamId == null) return false;
+      if (streamId == null) {
+        onTransferProgress?.call(
+          transferId,
+          peerId,
+          fileName,
+          mimeType,
+          scope == 'dm' ? peerId : 'room',
+          0,
+          totalBytes,
+          0,
+          false,
+          false,
+          filePath,
+          'Timed out waiting for receiver to accept stream',
+        );
+        return false;
+      }
     }
 
     // Honor peer window safely clamped (1 MB–8 MB) to protect low-RAM devices.
@@ -1803,12 +1868,8 @@ class WebRtcService {
       ..sentBytes = safeStart
       ..ackedBytes = safeStart
       ..doneCompleter = Completer<bool>();
-    _outgoingTransfers['$peerId:$transferId'] = state;
 
-    final raf = await File(filePath).open(mode: FileMode.read);
-    if (safeStart > 0) {
-      await raf.setPosition(safeStart);
-    }
+    RandomAccessFile? raf;
     final header = ByteData(4)..setUint32(0, streamId, Endian.big);
     final headerBytes = header.buffer.asUint8List();
 
@@ -1816,6 +1877,12 @@ class WebRtcService {
     var lastSpeedBytes = safeStart;
 
     try {
+      raf = await File(filePath).open(mode: FileMode.read);
+      if (safeStart > 0) {
+        await raf.setPosition(safeStart);
+      }
+      _outgoingTransfers['$peerId:$transferId'] = state;
+
       final readBuffer = Uint8List(diskReadBufferBytes);
       int stallTimeouts = 0;
       int chunksSent = 0;
@@ -1970,7 +2037,9 @@ class WebRtcService {
       );
       return false;
     } finally {
-      await raf.close();
+      try {
+        await raf?.close();
+      } catch (_) {}
       _outgoingTransfers.remove('$peerId:$transferId');
     }
   }

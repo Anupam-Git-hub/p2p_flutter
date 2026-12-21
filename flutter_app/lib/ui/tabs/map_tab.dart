@@ -151,12 +151,7 @@ class _MapTabState extends State<MapTab> {
     final meetup = c.meetupPin;
     final selectedPin =
         _selectedPinId != null ? c.locationPins[_selectedPinId] : null;
-    if (_selectedPinId != null && selectedPin == null) {
-      _selectedPinId = null;
-    }
-    if (_selectedMeetup && meetup == null) {
-      _selectedMeetup = false;
-    }
+    final selectedMeetupActive = _selectedMeetup && meetup != null;
 
     LocationPin? selfPin;
     for (final p in pins) {
@@ -185,8 +180,7 @@ class _MapTabState extends State<MapTab> {
         ? '${c.formatDistance(c.distanceMetersBetween(selfPin.lat, selfPin.lng, meetup.lat, meetup.lng))} ${c.compassBearing(selfPin.lat, selfPin.lng, meetup.lat, meetup.lng)}'
         : null;
 
-    final hasDetailOpen =
-        selectedPin != null || (_selectedMeetup && meetup != null);
+    final hasDetailOpen = selectedPin != null || selectedMeetupActive;
     final intervalVal =
         const [10, 15, 30, 60, 90, 120, 300, 600].contains(c.locationIntervalSec)
             ? c.locationIntervalSec
@@ -219,7 +213,7 @@ class _MapTabState extends State<MapTab> {
                 }
               },
               onLongPress: (_, latLng) {
-                _commitMeetupPin(latLng);
+                _enterMeetupPickMode(focus: latLng);
               },
             ),
             children: [
@@ -445,9 +439,12 @@ class _MapTabState extends State<MapTab> {
           top: 12,
           left: 12,
           right: 12,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
               Expanded(
                 child: Wrap(
                   spacing: 6,
@@ -645,43 +642,42 @@ class _MapTabState extends State<MapTab> {
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-
-        // Subtle instruction banner when touch-placing the Meet pin
-        if (_pickingMeetup)
-          Positioned(
-            top: 98,
-            left: 16,
-            right: 16,
-            child: IgnorePointer(
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.14),
-                    ),
-                  ),
-                  child: const Text(
-                    'Move map under target or tap anywhere on map',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
+                ],
+              ),
+              if (_pickingMeetup)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: IgnorePointer(
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusControl),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: const Text(
+                          'Move map under target or tap anywhere on map',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
+            ],
           ),
+        ),
 
         // Bottom-right Zoom & Center-on-me floating rail
         if (!hasDetailOpen && !_pickingMeetup)
@@ -1012,7 +1008,7 @@ class _MapTabState extends State<MapTab> {
                 isDark: isDark,
                 hairline: hairline,
                 selectedPin: selectedPin,
-                selectedMeetup: _selectedMeetup ? meetup : null,
+                selectedMeetup: selectedMeetupActive ? meetup : null,
                 selfPin: selfPin,
                 meetupDistLabel: meetupDistLabel,
               ),
@@ -1070,7 +1066,9 @@ class _MapTabState extends State<MapTab> {
 
     return Center(
       key: ValueKey<String>(
-        isMeetup ? 'meetup_${selectedMeetup.lat}' : selectedPin!.peerId,
+        isMeetup
+            ? 'meetup_${selectedMeetup.lat}_${selectedMeetup.lng}'
+            : selectedPin!.peerId,
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
@@ -1173,11 +1171,18 @@ class _MapTabState extends State<MapTab> {
                 runSpacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: () {
-                      launchUrl(
-                        _googleMapsSearchUri(lat, lng),
-                        mode: LaunchMode.externalApplication,
-                      );
+                    onPressed: () async {
+                      try {
+                        final ok = await launchUrl(
+                          _googleMapsSearchUri(lat, lng),
+                          mode: LaunchMode.externalApplication,
+                        );
+                        if (!ok) {
+                          c.showToast('Could not open Google Maps.');
+                        }
+                      } catch (_) {
+                        c.showToast('Could not open Google Maps.');
+                      }
                     },
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(
@@ -1190,11 +1195,18 @@ class _MapTabState extends State<MapTab> {
                   ),
                   if (isMeetup || (selectedPin != null && !selectedPin.isSelf))
                     OutlinedButton.icon(
-                      onPressed: () {
-                        launchUrl(
-                          _googleMapsDirectionsUri(lat, lng, selfPin),
-                          mode: LaunchMode.externalApplication,
-                        );
+                      onPressed: () async {
+                        try {
+                          final ok = await launchUrl(
+                            _googleMapsDirectionsUri(lat, lng, selfPin),
+                            mode: LaunchMode.externalApplication,
+                          );
+                          if (!ok) {
+                            c.showToast('Could not open directions.');
+                          }
+                        } catch (_) {
+                          c.showToast('Could not open directions.');
+                        }
                       },
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(

@@ -210,10 +210,16 @@ class CryptoService {
       List<int> jsonBytes;
       if (text.startsWith('z.')) {
         final payload = _fromUrlBase64(text.substring(2));
-        jsonBytes = ZLibCodec(raw: true).decode(payload);
+        if (payload.length > _maxEncryptedChars) return null;
+        final decoded = ZLibCodec(raw: true).decode(payload);
+        if (decoded.length > 65536) return null;
+        jsonBytes = decoded;
       } else if (text.startsWith('r.')) {
-        jsonBytes = _fromUrlBase64(text.substring(2));
+        final decoded = _fromUrlBase64(text.substring(2));
+        if (decoded.length > 65536) return null;
+        jsonBytes = decoded;
       } else {
+        if (text.length > 65536) return null;
         final parsed = jsonDecode(text);
         return parsed is Map<String, dynamic> ? parsed : null;
       }

@@ -5,7 +5,6 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path/path.dart' as p;
 
 import '../../models/p2p_models.dart';
 import '../../services/app_controller.dart';
@@ -42,6 +41,7 @@ class _ChatTabState extends State<ChatTab> {
   bool _showClipboard = false;
   ChatMessage? _replyingTo;
   int _lastMsgCount = 0;
+  String _lastThread = 'room';
 
   @override
   void initState() {
@@ -171,17 +171,7 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  String _guessMime(String name) {
-    final ext = p.extension(name).toLowerCase();
-    if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].contains(ext)) {
-      return 'image/${ext == '.jpg' ? 'jpeg' : ext.replaceFirst('.', '')}';
-    }
-    if (['.mp4', '.mov', '.mkv', '.webm'].contains(ext)) return 'video/mp4';
-    if (['.mp3', '.m4a', '.ogg', '.wav'].contains(ext)) return 'audio/mp4';
-    if (ext == '.pdf') return 'application/pdf';
-    if (ext == '.apk') return 'application/vnd.android.package-archive';
-    return 'application/octet-stream';
-  }
+  String _guessMime(String name) => widget.controller.inferMimeType(name);
 
   Future<void> _attachFile() async {
     try {
@@ -206,7 +196,11 @@ class _ChatTabState extends State<ChatTab> {
     final rawThreadMsgs = c.messages
         .where((m) => m.thread == c.activeChatThread)
         .toList();
-    if (rawThreadMsgs.length > _lastMsgCount) {
+    if (c.activeChatThread != _lastThread) {
+      _lastThread = c.activeChatThread;
+      _lastMsgCount = rawThreadMsgs.length;
+      if (_searchQuery.isEmpty) _scrollToBottom();
+    } else if (rawThreadMsgs.length > _lastMsgCount) {
       _lastMsgCount = rawThreadMsgs.length;
       if (_searchQuery.isEmpty) _scrollToBottom();
     } else if (rawThreadMsgs.length < _lastMsgCount) {
@@ -1181,8 +1175,7 @@ class _ChatTabState extends State<ChatTab> {
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
                                       onPressed: () {
-                                        c.transfers.remove(t.id);
-                                        setState(() {});
+                                        c.removeTransfer(t.id);
                                       },
                                       icon: const Icon(
                                         Icons.close_rounded,

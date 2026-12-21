@@ -36,6 +36,9 @@ class P2pForegroundService : Service() {
 
         @Volatile
         var lastMicMuted: Boolean = false
+
+        @Volatile
+        var lastLocationSharing: Boolean = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,9 +46,15 @@ class P2pForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_TOGGLE_MUTE) {
-            lastMicMuted = !lastMicMuted
-            actionHandler?.invoke("toggleMute")
-            postNotification(lastTitle, lastBody, lastInCall, lastMicMuted)
+            if (!lastInCall) {
+                return START_NOT_STICKY
+            }
+            val handler = actionHandler
+            if (handler != null) {
+                lastMicMuted = !lastMicMuted
+                handler.invoke("toggleMute")
+            }
+            postNotification(lastTitle, lastBody, lastInCall, lastMicMuted, lastLocationSharing)
             return START_NOT_STICKY
         }
         if (action == ACTION_END_CALL) {
@@ -56,7 +65,8 @@ class P2pForegroundService : Service() {
                 lastTitle,
                 "Connected for chat, calls & file transfer",
                 inCall = false,
-                micMuted = false
+                micMuted = false,
+                locationSharing = lastLocationSharing
             )
             return START_NOT_STICKY
         }
@@ -73,13 +83,19 @@ class P2pForegroundService : Service() {
         } else {
             lastMicMuted
         }
+        val locationSharing = if (intent?.hasExtra("locationSharing") == true) {
+            intent.getBooleanExtra("locationSharing", false)
+        } else {
+            lastLocationSharing
+        }
 
         lastTitle = title
         lastBody = body
         lastInCall = inCall
         lastMicMuted = micMuted
+        lastLocationSharing = locationSharing
 
-        postNotification(title, body, inCall, micMuted)
+        postNotification(title, body, inCall, micMuted, locationSharing)
         return START_NOT_STICKY
     }
 
@@ -87,7 +103,8 @@ class P2pForegroundService : Service() {
         title: String,
         body: String,
         inCall: Boolean,
-        micMuted: Boolean
+        micMuted: Boolean,
+        locationSharing: Boolean
     ) {
         try {
             createChannel()
@@ -167,10 +184,10 @@ class P2pForegroundService : Service() {
                         this,
                         Manifest.permission.ACCESS_FINE_LOCATION
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) {
+                    if (inCall && hasMic) {
                         baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     }
-                    if (hasLoc) {
+                    if (locationSharing && hasLoc) {
                         baseType = baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                     }
                 }

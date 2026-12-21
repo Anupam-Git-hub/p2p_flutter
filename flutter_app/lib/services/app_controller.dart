@@ -69,6 +69,15 @@ class AppController extends ChangeNotifier {
   final Set<String> savedToDevicePaths = {};
   final Set<String> _ephemeralStagingZips = {};
   final Set<String> _ephemeralVoiceNotes = {};
+  final Set<String> _inFlightOfferKeys = {};
+  final Map<String, String> _nearbyOutgoingThreads = {};
+  bool _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
 
   // Typing indicators per thread: thread -> { peerId: (name, timer) }
   final Map<String, Map<String, ({String name, Timer timer})>> _typingMap = {};
@@ -213,12 +222,21 @@ class AppController extends ChangeNotifier {
 
     // Extract first URL if text was shared from Chrome ("Check this out https://...")
     final urlMatch = RegExp(r'(https?://\S+|p2proom://\S+)').firstMatch(raw);
-    final candidate = urlMatch != null ? urlMatch.group(0)! : raw;
+    final candidate = (urlMatch != null ? urlMatch.group(0)! : raw)
+        .replaceAll(RegExp(r'[.,;:!?)\]}]+$'), '');
 
     try {
-      // Remember website origin if the user shared an https:// website link!
       final uri = Uri.parse(candidate);
-      if ((uri.scheme == 'https' || uri.scheme == 'http') &&
+      final looksLikeP2pRoomLink = uri.scheme == 'p2proom' ||
+          candidate.contains('#m=') ||
+          candidate.contains('?room=') ||
+          candidate.contains('&room=') ||
+          candidate.contains('#offer=') ||
+          candidate.contains('#answer=') ||
+          candidate.contains('p2p_connect');
+      // Only remember website origin if the link actually looks like a P2P Room invite!
+      if (looksLikeP2pRoomLink &&
+          (uri.scheme == 'https' || uri.scheme == 'http') &&
           uri.host.isNotEmpty) {
         final cleanBase = uri.replace(fragment: null, query: null).toString();
         webSiteBaseUrl = cleanBase.replaceAll(RegExp(r'/+$'), '');
@@ -352,13 +370,80 @@ class AppController extends ChangeNotifier {
       );
 
   void showToast(String text) {
+    if (_disposed) return;
     toasts.add(text);
     if (toasts.length > 4) toasts.removeAt(0);
     notifyListeners();
     Timer(const Duration(seconds: 4), () {
+      if (_disposed) return;
       toasts.remove(text);
       notifyListeners();
     });
+  }
+
+  void removeTransfer(String id) {
+    if (transfers.remove(id) != null) {
+      notifyListeners();
+    }
+  }
+
+  void registerManualPeer({
+    required String peerId,
+    required String name,
+    String? replaceTempId,
+  }) {
+    if (replaceTempId != null && replaceTempId != peerId) {
+      final prev = peers.remove(replaceTempId);
+      if (prev != null && !peers.containsKey(peerId)) {
+        peers[peerId] = PeerInfo(
+          id: peerId,
+          name: name.isNotEmpty ? name : prev.name,
+          via: {...prev.via, 'Manual QR'},
+          transport: PeerTransportType.webrtcInternet,
+          connectionState: prev.connectionState,
+          dataChannelOpen: prev.dataChannelOpen,
+        );
+        notifyListeners();
+        return;
+      }
+    }
+    final existing = peers[peerId];
+    if (existing == null) {
+      peers[peerId] = PeerInfo(
+        id: peerId,
+        name: name.isNotEmpty ? name : 'Manual Peer',
+        via: {'Manual QR'},
+        transport: PeerTransportType.webrtcInternet,
+      );
+    } else if (name.isNotEmpty) {
+      existing.name = name;
+      existing.via.add('Manual QR');
+    }
+    notifyListeners();
+  }
+
+  void _syncRoomStateToPeer(String peerId) {
+    final pin = meetupPin;
+    if (pin != null) {
+      _dispatchAppPayload(peerId, {
+        'type': 'meetup-pin',
+        'lat': pin.lat,
+        'lng': pin.lng,
+        'label': pin.label,
+        'senderName': pin.setByName,
+        'ts': pin.updatedAt.millisecondsSinceEpoch,
+      });
+    }
+    final myLoc = locationPins[myPeerId];
+    if (sharingLocation && myLoc != null) {
+      _dispatchAppPayload(peerId, {
+        'type': 'location',
+        'lat': myLoc.lat,
+        'lng': myLoc.lng,
+        'acc': myLoc.accuracy,
+        'ts': myLoc.updatedAt.millisecondsSinceEpoch,
+      });
+    }
   }
 
   void _wireServices() {
@@ -375,11 +460,22 @@ class AppController extends ChangeNotifier {
       }
     };
 
+    webrtc.onResetAudioMode = () async {
+      if (Platform.isAndroid) {
+        try {
+          await _nativeChannel.invokeMethod('resetAudioMode');
+        } catch (_) {}
+      }
+    };
+
     webrtc.onDataChannelState = (peerId, open) {
       final pInfo = peers[peerId];
       if (pInfo != null) {
         pInfo.dataChannelOpen = open;
-        if (open) pInfo.connectionState = 'connected';
+        if (open) {
+          pInfo.connectionState = 'connected';
+          _syncRoomStateToPeer(peerId);
+        }
         notifyListeners();
       }
     };
@@ -626,13 +722,16 @@ class AppController extends ChangeNotifier {
     ) {
       final key = 'nb:${isIncoming ? 'in' : 'out'}:$peerId:$transferId';
       final pName = peers[peerId]?.name ?? 'Nearby Peer';
+      final resolvedThread = isIncoming
+          ? 'room'
+          : (_nearbyOutgoingThreads[key] ?? 'room');
       final item = transfers[key] ??
           FileTransferItem(
             id: key,
             transferId: transferId,
             peerId: peerId,
             peerName: pName,
-            thread: 'room',
+            thread: resolvedThread,
             fileName: fileName,
             mimeType: inferMimeType(fileName),
             totalBytes: total,
@@ -646,11 +745,15 @@ class AppController extends ChangeNotifier {
       if (error != null) {
         item.status = TransferStatus.failed;
         item.errorMessage = error;
+        if (!isIncoming) {
+          _nearbyOutgoingThreads.remove(key);
+          unawaited(_maybeDeleteCompletedStagingFile(item.sourcePath));
+        }
       } else if (completed) {
         item.status = TransferStatus.completed;
         if (isIncoming && savedPath != null) {
           _addSystemOrFileMessage(
-            thread: 'room',
+            thread: item.thread,
             senderId: peerId,
             senderName: pName,
             isSelf: false,
@@ -662,6 +765,9 @@ class AppController extends ChangeNotifier {
           );
           _refreshSavedFilesList();
           showToast('Nearby file saved: $fileName');
+        } else if (!isIncoming) {
+          _nearbyOutgoingThreads.remove(key);
+          unawaited(_maybeDeleteCompletedStagingFile(item.sourcePath));
         }
       } else {
         item.status = TransferStatus.transferring;
@@ -749,6 +855,8 @@ class AppController extends ChangeNotifier {
     outgoingTttInvite = null;
     _pendingOutgoingFileOffers.clear();
     _resumableOutgoingMeta.clear();
+    _inFlightOfferKeys.clear();
+    _nearbyOutgoingThreads.clear();
     if (ttt.mode == TttMode.peer) {
       ttt = const TttGameState(mode: TttMode.bot);
     }
@@ -798,6 +906,7 @@ class AppController extends ChangeNotifier {
         'body': body,
         'inCall': inCall,
         'micMuted': webrtc.micMuted,
+        'locationSharing': sharingLocation,
       });
     } catch (_) {}
   }
@@ -978,6 +1087,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _callRingTimer?.cancel();
     _locationTimer?.cancel();
     _statsTimer?.cancel();
@@ -1142,15 +1252,30 @@ class AppController extends ChangeNotifier {
   Future<void> toggleVoiceNoteRecording() async {
     if (isRecordingVoice) {
       isRecordingVoice = false;
-      final path = await _recorder.stop();
+      String? path;
+      try {
+        path = await _recorder.stop();
+      } catch (_) {
+        path = _recordingPath;
+      }
       final started = _recordingStartedAt;
       _recordingStartedAt = null;
+      _recordingPath = null;
       notifyListeners();
       if (path != null && started != null) {
         final f = File(path);
         if (await f.exists()) {
-          _ephemeralVoiceNotes.add(path);
           final size = await f.length();
+          if (peers.isEmpty || size <= 0) {
+            try {
+              await f.delete();
+            } catch (_) {}
+            if (peers.isEmpty) {
+              showToast('No connected peers — voice note discarded.');
+            }
+            return;
+          }
+          _ephemeralVoiceNotes.add(path);
           await sendFileToRoomOrPeer(
             filePath: path,
             fileName: 'voice_note_${DateTime.now().millisecondsSinceEpoch}.m4a',
@@ -1299,6 +1424,7 @@ class AppController extends ChangeNotifier {
       if (peer.nearbyEndpointId != null && !webrtc.isPeerDataOpen(peer.id)) {
         // Offline Bluetooth / Wi-Fi Direct / Hotspot Native Payload Stream
         final key = 'nb:out:${peer.id}:$transferId';
+        _nearbyOutgoingThreads[key] = targetThread;
         transfers[key] = FileTransferItem(
           id: key,
           transferId: transferId,
@@ -1583,15 +1709,24 @@ class AppController extends ChangeNotifier {
       showToast('Microphone permission is required for calls.');
       return;
     }
+    bool effectiveVideo = video;
+    if (video && perms[Permission.camera]?.isGranted != true) {
+      effectiveVideo = false;
+      showToast('Camera permission denied — starting voice-only call.');
+    }
 
     try {
-      await webrtc.startLocalMedia(video: video, quality: videoQuality);
+      await webrtc.startLocalMedia(
+        video: effectiveVideo,
+        quality: videoQuality,
+        forceSpeaker: effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
+      );
     } catch (e) {
       showToast('Could not start camera/microphone: $e');
       return;
     }
     inCall = true;
-    callWithVideo = video;
+    callWithVideo = effectiveVideo;
     callStartedAt = DateTime.now();
     unawaited(_syncCallNotification());
     unawaited(refreshAudioOutputs());
@@ -1602,7 +1737,7 @@ class AppController extends ChangeNotifier {
         'type': 'call-invite',
         'senderId': myPeerId,
         'senderName': displayName,
-        'video': video,
+        'video': effectiveVideo,
         'dcSig': true,
       });
     }
@@ -1615,20 +1750,42 @@ class AppController extends ChangeNotifier {
     _callRingTimer?.cancel();
     incomingCall = null;
 
-    await [
+    final perms = await [
       Permission.microphone,
       if (inv.video) Permission.camera,
     ].request();
+    if (perms[Permission.microphone]?.isGranted != true) {
+      showToast('Microphone permission is required to answer calls.');
+      _dispatchAppPayload(inv.peerId, {
+        'type': 'call-end',
+        'senderId': myPeerId,
+      });
+      notifyListeners();
+      return;
+    }
+    bool effectiveVideo = inv.video;
+    if (inv.video && perms[Permission.camera]?.isGranted != true) {
+      effectiveVideo = false;
+      showToast('Camera permission denied — joining with voice only.');
+    }
 
     try {
-      await webrtc.startLocalMedia(video: inv.video, quality: videoQuality);
+      await webrtc.startLocalMedia(
+        video: effectiveVideo,
+        quality: videoQuality,
+        forceSpeaker: effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
+      );
     } catch (e) {
       showToast('Could not access microphone/camera: $e');
+      _dispatchAppPayload(inv.peerId, {
+        'type': 'call-end',
+        'senderId': myPeerId,
+      });
       notifyListeners();
       return;
     }
     inCall = true;
-    callWithVideo = inv.video;
+    callWithVideo = effectiveVideo;
     callStartedAt = DateTime.now();
     peers[inv.peerId]?.inCall = true;
     unawaited(_syncCallNotification());
@@ -1662,7 +1819,7 @@ class AppController extends ChangeNotifier {
     _stopCallStatsTimer();
     incomingCall = null;
     if (notifyPeers && inCall) {
-      webrtc.broadcastChatJson({
+      _dispatchAppPayload('room', {
         'type': 'call-end',
         'senderId': myPeerId,
       });
@@ -1670,6 +1827,7 @@ class AppController extends ChangeNotifier {
     inCall = false;
     callWithVideo = false;
     callStartedAt = null;
+    isInPipMode = false;
     for (final p in peers.values) {
       p.inCall = false;
       p.micMuted = false;
@@ -1773,7 +1931,9 @@ class AppController extends ChangeNotifier {
     locationConsentGiven = true;
     sharingLocation = true;
     await _savePrefs();
+    unawaited(_syncCallNotification());
     await _pushCurrentLocation();
+    if (!sharingLocation || !inRoom || _disposed) return;
     _locationTimer?.cancel();
     _locationTimer = Timer.periodic(
       Duration(seconds: locationIntervalSec),
@@ -1787,6 +1947,7 @@ class AppController extends ChangeNotifier {
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
       );
+      if (!sharingLocation || !inRoom || _disposed) return;
       final now = DateTime.now();
       locationPins[myPeerId] = LocationPin(
         peerId: myPeerId,
@@ -1828,6 +1989,7 @@ class AppController extends ChangeNotifier {
     _locationTimer = null;
     locationPins.remove(myPeerId);
     _dispatchAppPayload('room', {'type': 'location-stop'});
+    unawaited(_syncCallNotification());
     notifyListeners();
   }
 
@@ -2174,6 +2336,31 @@ class AppController extends ChangeNotifier {
   }
 
   int _bestBotMove(List<String?> board) {
+    if (ttt.variant == TttVariant.infinity) {
+      final maxDepth = ttt.difficulty == TttDifficulty.hard ? 6 : 3;
+      int bestScore = -9999;
+      int move = board.indexWhere((e) => e == null);
+      for (int i = 0; i < 9; i++) {
+        if (board[i] != null) continue;
+        final next = _simulateInfinityMove(board, ttt.xMoves, ttt.oMoves, i, 'O');
+        final score = _minimaxInfinity(
+          next.board,
+          next.xMoves,
+          next.oMoves,
+          false,
+          1,
+          maxDepth,
+          -9999,
+          9999,
+        );
+        if (score > bestScore) {
+          bestScore = score;
+          move = i;
+        }
+      }
+      return move;
+    }
+
     int bestScore = -999;
     int move = board.indexWhere((e) => e == null);
     for (int i = 0; i < 9; i++) {
@@ -2186,6 +2373,113 @@ class AppController extends ChangeNotifier {
       }
     }
     return move;
+  }
+
+  ({List<String?> board, List<int> xMoves, List<int> oMoves}) _simulateInfinityMove(
+    List<String?> board,
+    List<int> xMoves,
+    List<int> oMoves,
+    int idx,
+    String mark,
+  ) {
+    final nb = List<String?>.from(board);
+    final nx = List<int>.from(xMoves);
+    final no = List<int>.from(oMoves);
+    final list = mark == 'X' ? nx : no;
+    if (list.length >= 3) {
+      final oldest = list.removeAt(0);
+      nb[oldest] = null;
+    }
+    list.add(idx);
+    nb[idx] = mark;
+    return (board: nb, xMoves: nx, oMoves: no);
+  }
+
+  int _evalInfinityHeuristic(List<String?> b) {
+    const lines = [
+      [0, 1, 2],
+      [3, 4, 5],
+      [6, 7, 8],
+      [0, 3, 6],
+      [1, 4, 7],
+      [2, 5, 8],
+      [0, 4, 8],
+      [2, 4, 6],
+    ];
+    int score = 0;
+    for (final l in lines) {
+      int oCount = 0;
+      int xCount = 0;
+      for (final idx in l) {
+        if (b[idx] == 'O') oCount++;
+        if (b[idx] == 'X') xCount++;
+      }
+      if (oCount == 2 && xCount == 0) score += 6;
+      if (xCount == 2 && oCount == 0) score -= 6;
+      if (oCount == 1 && xCount == 0) score += 1;
+      if (xCount == 1 && oCount == 0) score -= 1;
+    }
+    if (b[4] == 'O') score += 2;
+    if (b[4] == 'X') score -= 2;
+    return score;
+  }
+
+  int _minimaxInfinity(
+    List<String?> b,
+    List<int> xMoves,
+    List<int> oMoves,
+    bool isMax,
+    int depth,
+    int maxDepth,
+    int alpha,
+    int beta,
+  ) {
+    final res = _checkTttWinner(b);
+    if (res.winner == 'O') return 100 - depth;
+    if (res.winner == 'X') return depth - 100;
+    if (depth >= maxDepth) return _evalInfinityHeuristic(b);
+
+    if (isMax) {
+      int best = -9999;
+      for (int i = 0; i < 9; i++) {
+        if (b[i] != null) continue;
+        final next = _simulateInfinityMove(b, xMoves, oMoves, i, 'O');
+        final val = _minimaxInfinity(
+          next.board,
+          next.xMoves,
+          next.oMoves,
+          false,
+          depth + 1,
+          maxDepth,
+          alpha,
+          beta,
+        );
+        best = max(best, val);
+        alpha = max(alpha, best);
+        if (beta <= alpha) break;
+      }
+      return best;
+    } else {
+      int best = 9999;
+      for (int i = 0; i < 9; i++) {
+        if (b[i] != null) continue;
+        final next = _simulateInfinityMove(b, xMoves, oMoves, i, 'X');
+        final val = _minimaxInfinity(
+          next.board,
+          next.xMoves,
+          next.oMoves,
+          true,
+          depth + 1,
+          maxDepth,
+          alpha,
+          beta,
+        );
+        best = min(best, val);
+        beta = min(beta, best);
+        if (beta <= alpha) break;
+      }
+      return best;
+    }
   }
 
   int _minimax(List<String?> b, bool isMax, int depth, int alpha, int beta) {
@@ -2264,8 +2558,12 @@ class AppController extends ChangeNotifier {
         final scope = msg['scope'] == 'dm' ? peerId : 'room';
         final text = (msg['text'] as String?) ?? '';
         if (text.isEmpty) break;
+        final incomingId = (msg['id'] as String?)?.trim();
+        final resolvedId =
+            (incomingId != null && incomingId.isNotEmpty) ? incomingId : _uuid.v4();
+        if (messages.any((m) => m.id == resolvedId)) break;
         messages.add(ChatMessage(
-          id: (msg['id'] as String?) ?? _uuid.v4(),
+          id: resolvedId,
           thread: scope,
           senderId: peerId,
           senderName: (msg['senderName'] as String?) ?? pName,
@@ -2375,38 +2673,49 @@ class AppController extends ChangeNotifier {
 
       case 'file-offer':
         final tid = msg['transferId'] as String? ?? _uuid.v4();
-        final dup = incomingFileOffers.any(
-          (o) => o.peerId == peerId && o.transferId == tid,
-        );
+        final offerKey = '$peerId:$tid';
+        final dup = _inFlightOfferKeys.contains(offerKey) ||
+            incomingFileOffers.any(
+              (o) => o.peerId == peerId && o.transferId == tid,
+            );
         if (dup) break;
-        final fileName = (msg['fileName'] as String?) ?? 'large_file';
-        final size = (msg['size'] as num?)?.toInt() ?? 0;
-        final peerSupportsResume =
-            (msg['resumable'] == true) || (peers[peerId]?.supportsResume == true);
-        final partial = peerSupportsResume
-            ? await webrtc.getPartialResumeCandidate(peerId, fileName, size)
-            : null;
-        incomingFileOffers.add(PendingFileOffer(
-          transferId: tid,
-          peerId: peerId,
-          peerName: pName,
-          thread: msg['scope'] == 'dm' ? peerId : 'room',
-          fileName: fileName,
-          mimeType: (msg['mimeType'] as String?) ?? 'application/octet-stream',
-          size: size,
-          channelKind: signalingMode == SignalingMode.nearby
-              ? TransferChannelKind.lanWifi
-              : TransferChannelKind.webrtcInternet,
-          peerSupportsResume: peerSupportsResume,
-          existingPartialBytes: partial?.bytes ?? 0,
-          existingPartialPath: partial?.partialPath,
-        ));
-        showToast(
-          partial != null
-              ? '$pName offered $fileName (resumable from cache)'
-              : '$pName wants to send a large file',
-        );
-        notifyListeners();
+        _inFlightOfferKeys.add(offerKey);
+        try {
+          final fileName = (msg['fileName'] as String?) ?? 'large_file';
+          final size = (msg['size'] as num?)?.toInt() ?? 0;
+          final peerSupportsResume = (msg['resumable'] == true) ||
+              (peers[peerId]?.supportsResume == true);
+          final partial = peerSupportsResume
+              ? await webrtc.getPartialResumeCandidate(peerId, fileName, size)
+              : null;
+          if (!incomingFileOffers
+              .any((o) => o.peerId == peerId && o.transferId == tid)) {
+            incomingFileOffers.add(PendingFileOffer(
+              transferId: tid,
+              peerId: peerId,
+              peerName: pName,
+              thread: msg['scope'] == 'dm' ? peerId : 'room',
+              fileName: fileName,
+              mimeType:
+                  (msg['mimeType'] as String?) ?? 'application/octet-stream',
+              size: size,
+              channelKind: signalingMode == SignalingMode.nearby
+                  ? TransferChannelKind.lanWifi
+                  : TransferChannelKind.webrtcInternet,
+              peerSupportsResume: peerSupportsResume,
+              existingPartialBytes: partial?.bytes ?? 0,
+              existingPartialPath: partial?.partialPath,
+            ));
+            showToast(
+              partial != null
+                  ? '$pName offered $fileName (resumable from cache)'
+                  : '$pName wants to send a large file',
+            );
+            notifyListeners();
+          }
+        } finally {
+          _inFlightOfferKeys.remove(offerKey);
+        }
         break;
 
       case 'file-offer-cancel':
@@ -2885,12 +3194,13 @@ class AppController extends ChangeNotifier {
           }
           final err = raw['error']?.toString().trim();
           if (err != null && err.isNotEmpty) {
-            final res = await OpenFilex.open(filePath, type: resolvedMime);
-            if (res.type == ResultType.done) return;
             showToast(err);
             return;
           }
+          return;
         }
+      } on MissingPluginException {
+        // Fall through to OpenFilex if native handler is unavailable
       } catch (_) {}
     }
 

@@ -38,6 +38,7 @@ class RoomShellScreen extends StatefulWidget {
 }
 
 class _RoomShellScreenState extends State<RoomShellScreen> {
+  final GlobalKey _callTabKey = GlobalKey();
   AppController get controller => widget.controller;
 
   @override
@@ -123,139 +124,144 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
 
   void _showSafetyCodeDialog(BuildContext context) {
     final c = controller;
-    final roomSas = c.roomSafetyCode();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(
-              Icons.verified_user_outlined,
-              size: 20,
-              color: AppTheme.accentText(isDark),
+      builder: (ctx) => ListenableBuilder(
+        listenable: c,
+        builder: (_, __) {
+          final roomSas = c.roomSafetyCode();
+          return AlertDialog(
+            title: Row(
+              children: [
+                Icon(
+                  Icons.verified_user_outlined,
+                  size: 20,
+                  color: AppTheme.accentText(isDark),
+                ),
+                const SizedBox(width: 8),
+                const Text('Safety Fingerprint'),
+              ],
             ),
-            const SizedBox(width: 8),
-            const Text('Safety Fingerprint'),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Compare this code with your peer over voice or face-to-face to confirm end-to-end encryption.',
-                style: TextStyle(fontSize: 12.5),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                  color: AppTheme.accent.withValues(alpha: 0.10),
-                  border: Border.all(
-                    color: AppTheme.accent.withValues(alpha: 0.30),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Compare this code with your peer over voice or face-to-face to confirm end-to-end encryption.',
+                    style: TextStyle(fontSize: 12.5),
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'ROOM CODE',
-                      style: AppTheme.monoStyle(
-                        ctx,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.accentText(isDark),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      roomSas.digits,
-                      style: AppTheme.monoStyle(
-                        ctx,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    SelectableText(
-                      roomSas.words,
-                      style: AppTheme.monoStyle(
-                        ctx,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.accentText(isDark),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (c.peers.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text(
-                  'PEER-TO-PEER CODES',
-                  style: AppTheme.monoStyle(
-                    ctx,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                ...c.peers.values.map((p) {
-                  final peerSas = c.safetyCodeForPeer(p.id);
-                  return Container(
+                  const SizedBox(height: 12),
+                  Container(
                     width: double.infinity,
-                    margin: const EdgeInsets.only(bottom: 6),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      borderRadius:
-                          BorderRadius.circular(AppTheme.radiusControl),
-                      border: Border.all(color: Theme.of(ctx).dividerColor),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                      color: AppTheme.accent.withValues(alpha: 0.10),
+                      border: Border.all(
+                        color: AppTheme.accent.withValues(alpha: 0.30),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          p.name,
-                          style: const TextStyle(
-                            fontSize: 12.5,
+                          'ROOM CODE',
+                          style: AppTheme.monoStyle(
+                            ctx,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w700,
+                            color: AppTheme.accentText(isDark),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          roomSas.digits,
+                          style: AppTheme.monoStyle(
+                            ctx,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 2),
                         SelectableText(
-                          '${peerSas.digits} · ${peerSas.words}',
-                          style: AppTheme.monoStyle(ctx, fontSize: 11.5),
+                          roomSas.words,
+                          style: AppTheme.monoStyle(
+                            ctx,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.accentText(isDark),
+                          ),
                         ),
                       ],
                     ),
+                  ),
+                  if (c.peers.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      'PEER-TO-PEER CODES',
+                      style: AppTheme.monoStyle(
+                        ctx,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    ...c.peers.values.map((p) {
+                      final peerSas = c.safetyCodeForPeer(p.id);
+                      return Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusControl),
+                          border: Border.all(color: Theme.of(ctx).dividerColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              p.name,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            SelectableText(
+                              '${peerSas.digits} · ${peerSas.words}',
+                              style: AppTheme.monoStyle(ctx, fontSize: 11.5),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(
+                    ClipboardData(text: '${roomSas.digits} (${roomSas.words})'),
                   );
-                }),
-              ],
+                  c.showToast('Copied room safety code.');
+                },
+                child: const Text('Copy code'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Done'),
+              ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Clipboard.setData(
-                ClipboardData(text: '${roomSas.digits} (${roomSas.words})'),
-              );
-              c.showToast('Copied room safety code.');
-            },
-            child: const Text('Copy code'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Done'),
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -283,7 +289,7 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
         canPop: false,
         child: Scaffold(
           backgroundColor: const Color(0xFF0A0C10),
-          body: CallTab(controller: c),
+          body: CallTab(key: _callTabKey, controller: c),
         ),
       );
     }
@@ -296,7 +302,7 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
     final pages = [
       FileShareTab(controller: c),
       ChatTab(controller: c),
-      CallTab(controller: c),
+      CallTab(key: _callTabKey, controller: c),
       MapTab(controller: c),
       GameTab(controller: c),
     ];
@@ -876,13 +882,15 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
                     NavigationDestination(
                       icon: Badge.count(
                         count: c.pendingFileOfferCount,
-                        isLabelVisible: c.pendingFileOfferCount > 0,
+                        isLabelVisible:
+                            c.pendingFileOfferCount > 0 && c.activeTabIndex != 0,
                         child: const Icon(Icons.folder_shared_outlined,
                             size: 21),
                       ),
                       selectedIcon: Badge.count(
                         count: c.pendingFileOfferCount,
-                        isLabelVisible: c.pendingFileOfferCount > 0,
+                        isLabelVisible:
+                            c.pendingFileOfferCount > 0 && c.activeTabIndex != 0,
                         child: const Icon(Icons.folder_shared, size: 21),
                       ),
                       label: 'Files',
