@@ -835,81 +835,252 @@ class _CallTabState extends State<CallTab> {
       return _buildPipStage(c, activeLocalVideo, myInitials);
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final hairline = Theme.of(context).dividerColor;
+    final hasRemote = _tileOrder.isNotEmpty;
+    final pipSize = _pipDimensions();
+    final stats = c.latestCallStats;
 
     if (!c.inCall) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(22),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Container(
-              padding: const EdgeInsets.all(26),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AppTheme.radiusModal),
-                border: Border.all(color: hairline),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-                      border: Border.all(
-                        color: AppTheme.accent.withValues(alpha: 0.28),
-                      ),
+      final peerList = c.peers.values.toList();
+      return Container(
+        color: const Color(0xFF0B0C0E),
+        width: double.infinity,
+        height: double.infinity,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF121418),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusModal),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.10),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: AppTheme.accent.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppTheme.accent.withValues(alpha: 0.32),
+                            ),
+                          ),
+                          child: const Icon(
+                            Icons.videocam_outlined,
+                            size: 22,
+                            color: Color(0xFF34D399),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Start a call',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.3,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Your voice and video stream directly peer to peer.',
+                                style: TextStyle(
+                                  color: Color(0xFFA1A1AA),
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Icon(
-                      Icons.videocam_outlined,
-                      size: 30,
-                      color: AppTheme.accentText(isDark),
+                    const SizedBox(height: 18),
+                    Divider(
+                      height: 1,
+                      color: Colors.white.withValues(alpha: 0.08),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Call Studio',
-                    style: AppTheme.headingStyle(context, fontSize: 20),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    c.peers.isEmpty
-                        ? 'Connect at least 1 peer to start a direct IPv4/IPv6 encrypted voice or video call.'
-                        : '${c.peers.length} peer${c.peers.length == 1 ? '' : 's'} ready in room.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 22),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: c.peers.isEmpty
-                            ? null
-                            : () => c
-                                .startCall(video: true)
-                                .then((_) => _syncStreams()),
-                        icon: const Icon(Icons.videocam_rounded, size: 18),
-                        label: const Text('Video Call'),
+                    if (peerList.isEmpty) ...[
+                      const SizedBox(height: 16),
+                      const Text(
+                        'No one else has joined this room yet. Share the invite link or pair a peer to connect and ring them directly.',
+                        style: TextStyle(
+                          color: Color(0xFFA1A1AA),
+                          fontSize: 13,
+                          height: 1.45,
+                        ),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: c.peers.isEmpty
-                            ? null
-                            : () => c
-                                .startCall(video: false)
-                                .then((_) => _syncStreams()),
-                        icon: const Icon(Icons.call_rounded, size: 18),
-                        label: const Text('Voice Call'),
+                    ] else ...[
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 260),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          itemCount: peerList.length,
+                          separatorBuilder: (_, __) => Divider(
+                            height: 1,
+                            color: Colors.white.withValues(alpha: 0.08),
+                          ),
+                          itemBuilder: (_, idx) {
+                            final peer = peerList[idx];
+                            final connected = peer.isConnected;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Row(
+                                children: [
+                                  Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 18,
+                                        backgroundColor: const Color(0xFF27272A),
+                                        child: Text(
+                                          peer.initials,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        right: -1,
+                                        bottom: -1,
+                                        child: Container(
+                                          width: 10,
+                                          height: 10,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: connected
+                                                ? const Color(0xFF10B981)
+                                                : const Color(0xFF71717A),
+                                            border: Border.all(
+                                              color: const Color(0xFF121418),
+                                              width: 2,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          peer.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        Text(
+                                          connected
+                                              ? (peer.latencyMs > 0
+                                                  ? 'Ready · ${peer.latencyMs} ms'
+                                                  : 'Ready')
+                                              : 'Connecting…',
+                                          style: const TextStyle(
+                                            color: Color(0xFFA1A1AA),
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton.filledTonal(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor:
+                                          Colors.white.withValues(alpha: 0.08),
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    onPressed: !connected
+                                        ? null
+                                        : () => c
+                                            .startCall(video: false)
+                                            .then((_) => _syncStreams()),
+                                    icon: const Icon(Icons.call_rounded, size: 18),
+                                    tooltip: 'Voice call',
+                                  ),
+                                  const SizedBox(width: 6),
+                                  IconButton.filled(
+                                    style: IconButton.styleFrom(
+                                      backgroundColor: const Color(0xFFF4F5F7),
+                                      foregroundColor: const Color(0xFF09090B),
+                                    ),
+                                    onPressed: !connected
+                                        ? null
+                                        : () => c
+                                            .startCall(video: true)
+                                            .then((_) => _syncStreams()),
+                                    icon: const Icon(
+                                      Icons.videocam_rounded,
+                                      size: 18,
+                                    ),
+                                    tooltip: 'Video call',
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.white,
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                ),
+                              ),
+                              onPressed: () => c
+                                  .startCall(video: false)
+                                  .then((_) => _syncStreams()),
+                              icon: const Icon(Icons.call_rounded, size: 17),
+                              label: const Text('Voice Call'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFF4F5F7),
+                                foregroundColor: const Color(0xFF09090B),
+                              ),
+                              onPressed: () => c
+                                  .startCall(video: true)
+                                  .then((_) => _syncStreams()),
+                              icon:
+                                  const Icon(Icons.videocam_rounded, size: 18),
+                              label: const Text('Video Call'),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -917,588 +1088,803 @@ class _CallTabState extends State<CallTab> {
       );
     }
 
-    final hasRemote = _tileOrder.isNotEmpty;
-    final pipSize = _pipDimensions();
-    final stats = c.latestCallStats;
+    // Active Call Stage (matches HTML Ea full-bleed dark studio + floating bottom dock)
+    return ColoredBox(
+      color: const Color(0xFF0B0C0E),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // Full-bleed video stage above the floating bottom dock
+          Positioned.fill(
+            bottom: 84,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stageW = constraints.maxWidth;
+                final stageH = constraints.maxHeight;
+                final maxX = (stageW - pipSize.width - 10).clamp(10.0, stageW);
+                final maxY = (stageH - pipSize.height - 10).clamp(10.0, stageH);
 
-    return Column(
-      children: [
-        // Compact 1px Hairline Top Call Bar
-        RepaintBoundary(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-                border: Border.all(color: hairline),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    margin: const EdgeInsets.only(left: 2, right: 7),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent,
-                      shape: BoxShape.circle,
+                if (!_pipOffsetInitialized) {
+                  _pipOffset.value = Offset(
+                    (stageW - pipSize.width - 14).clamp(10.0, maxX),
+                    (stageH - pipSize.height - 14).clamp(10.0, maxY),
+                  );
+                  _pipOffsetInitialized = true;
+                } else {
+                  final cur = _pipOffset.value;
+                  final cx = cur.dx.clamp(10.0, maxX);
+                  final cy = cur.dy.clamp(10.0, maxY);
+                  if (cx != cur.dx || cy != cur.dy) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && !_disposed) {
+                        _pipOffset.value = Offset(cx, cy);
+                      }
+                    });
+                  }
+                }
+
+                if (!_spotlightMode) {
+                  final allIds = [..._tileOrder, _localTileId];
+                  final hasWideFeed = _tileOrder.any((pid) {
+                    final p = c.peers[pid];
+                    if (p?.screenSharing == true) return true;
+                    final v = _remoteRenderers[pid]?.value;
+                    return v != null && v.height > 0 && v.width > v.height * 1.18;
+                  }) || c.webrtc.isScreenSharing;
+                  final isLandscapeScreen = stageW > stageH;
+                  final crossAxisCount = allIds.length <= 2
+                      ? (isLandscapeScreen && allIds.length == 2 ? 2 : 1)
+                      : 2;
+                  final aspectRatio = allIds.length <= 2
+                      ? (hasWideFeed ? 1.55 : (isLandscapeScreen ? 1.25 : 1.12))
+                      : (hasWideFeed ? 1.18 : 0.85);
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 48, 12, 6),
+                    child: GridView.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: crossAxisCount,
+                        childAspectRatio: aspectRatio,
+                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 10,
+                      ),
+                      itemCount: allIds.length,
+                      itemBuilder: (_, idx) {
+                        final id = allIds[idx];
+                        final isLocal = id == _localTileId;
+                        final peer = isLocal ? null : c.peers[id];
+                        final routeTag = peer == null
+                            ? null
+                            : [
+                                if (peer.ipFamily != null) peer.ipFamily!,
+                                if (peer.latencyMs > 0) '${peer.latencyMs}ms',
+                              ].join(' · ');
+
+                        final tile = _buildVideoTile(
+                          id: id,
+                          label: isLocal ? 'You' : (peer?.name ?? 'Peer'),
+                          initials: isLocal ? myInitials : (peer?.initials ?? '?'),
+                          renderer: isLocal
+                              ? (_localInitialized ? _localRenderer : null)
+                              : _remoteRenderers[id],
+                          showVideo:
+                              isLocal ? activeLocalVideo : _peerHasVideo(id),
+                          mirror: isLocal && _mirrorLocal,
+                          micMuted: isLocal
+                              ? c.webrtc.micMuted
+                              : (peer?.micMuted ?? false),
+                          screenSharing: isLocal
+                              ? c.webrtc.isScreenSharing
+                              : (peer?.screenSharing ?? false),
+                          badgeText: (routeTag != null && routeTag.isNotEmpty)
+                              ? routeTag
+                              : null,
+                          highlighted: _dragHoverId == id,
+                          onTap: () {
+                            setState(() {
+                              _pinnedPeerId = id;
+                              _spotlightMode = true;
+                            });
+                          },
+                        );
+                        return _buildDraggableGridTile(id: id, child: tile);
+                      },
                     ),
-                  ),
-                  ValueListenableBuilder<Duration>(
-                    valueListenable: _elapsed,
-                    builder: (_, d, __) => Text(
-                      _formatDuration(d),
-                      style: AppTheme.monoStyle(
-                        context,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
+                  );
+                }
+
+                // Spotlight Mode with GPU-composited zero-lag draggable floating tile
+                final spotlightId = hasRemote
+                    ? ((_pinnedPeerId == _localTileId ||
+                            (_pinnedPeerId != null &&
+                                _tileOrder.contains(_pinnedPeerId)))
+                        ? _pinnedPeerId!
+                        : _tileOrder.first)
+                    : _localTileId;
+
+                final floatingId = hasRemote
+                    ? (spotlightId == _localTileId
+                        ? _tileOrder.first
+                        : _localTileId)
+                    : null;
+
+                final extraRemoteIds = hasRemote
+                    ? _tileOrder
+                        .where((id) => id != spotlightId && id != floatingId)
+                        .toList()
+                    : const <String>[];
+
+                Widget buildById(String id, {bool compact = false}) {
+                  final isLocal = id == _localTileId;
+                  final peer = isLocal ? null : c.peers[id];
+                  final routeTag = peer == null
+                      ? null
+                      : [
+                          if (peer.ipFamily != null) peer.ipFamily!,
+                          if (peer.latencyMs > 0) '${peer.latencyMs}ms',
+                        ].join(' · ');
+
+                  return _buildVideoTile(
+                    id: id,
+                    label: isLocal ? 'You' : (peer?.name ?? 'Peer'),
+                    initials: isLocal ? myInitials : (peer?.initials ?? '?'),
+                    renderer: isLocal
+                        ? (_localInitialized ? _localRenderer : null)
+                        : _remoteRenderers[id],
+                    showVideo: isLocal ? activeLocalVideo : _peerHasVideo(id),
+                    mirror: isLocal && _mirrorLocal,
+                    micMuted:
+                        isLocal ? c.webrtc.micMuted : (peer?.micMuted ?? false),
+                    screenSharing: isLocal
+                        ? c.webrtc.isScreenSharing
+                        : (peer?.screenSharing ?? false),
+                    badgeText: (routeTag != null && routeTag.isNotEmpty)
+                        ? routeTag
+                        : null,
+                    isCompact: compact,
+                    highlighted: _dragHoverId == id,
+                    onTap: compact
+                        ? () {
+                            setState(() => _pipSizeStep = (_pipSizeStep + 1) % 3);
+                          }
+                        : null,
+                    onDoubleTap: compact
+                        ? () => _swapTiles(id, spotlightId)
+                        : (floatingId != null
+                            ? () => _swapTiles(floatingId, spotlightId)
+                            : null),
+                  );
+                }
+
+                final Widget? floatingTileChild = floatingId == null
+                    ? null
+                    : RepaintBoundary(
+                        child: SizedBox(
+                          width: pipSize.width,
+                          height: pipSize.height,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onPanUpdate: (details) {
+                              final cur = _pipOffset.value;
+                              _pipOffset.value = Offset(
+                                (cur.dx + details.delta.dx).clamp(10.0, maxX),
+                                (cur.dy + details.delta.dy).clamp(10.0, maxY),
+                              );
+                            },
+                            child: buildById(floatingId, compact: true),
+                          ),
+                        ),
+                      );
+
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                          child: buildById(spotlightId, compact: false),
+                        ),
+                      ),
+                    ),
+
+                    if (!hasRemote)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        top: 56,
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.65),
+                              borderRadius:
+                                  BorderRadius.circular(AppTheme.radiusControl),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: const Text(
+                              'Waiting for peer to join the call…',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    if (extraRemoteIds.isNotEmpty)
+                      Positioned(
+                        left: 16,
+                        bottom: 14,
+                        right: pipSize.width + 26,
+                        height: 100,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: extraRemoteIds.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (_, i) {
+                            final pid = extraRemoteIds[i];
+                            return SizedBox(
+                              width: 82,
+                              child: GestureDetector(
+                                onTap: () =>
+                                    setState(() => _pinnedPeerId = pid),
+                                child: buildById(pid, compact: true),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+
+                    if (floatingTileChild != null)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        child: ValueListenableBuilder<Offset>(
+                          valueListenable: _pipOffset,
+                          child: floatingTileChild,
+                          builder: (_, offset, child) => Transform.translate(
+                            offset: offset,
+                            child: child,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+
+          // Minimal floating top-left timer + expandable call stats chip
+          Positioned(
+            left: 16,
+            top: 16,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Material(
+                  color: Colors.black.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                    onTap: () => setState(() => _showStats = !_showStats),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusControl),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF10B981),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          ValueListenableBuilder<Duration>(
+                            valueListenable: _elapsed,
+                            builder: (_, d, __) => Text(
+                              _formatDuration(d),
+                              style: AppTheme.monoStyle(
+                                context,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            c.videoQuality.shortLabel,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.insights_rounded,
+                            size: 14,
+                            color: _showStats
+                                ? const Color(0xFF34D399)
+                                : Colors.white70,
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<VideoQualityPreset>(
-                      value: c.videoQuality,
-                      isDense: true,
-                      dropdownColor: Theme.of(context).colorScheme.surface,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                      items: VideoQualityPreset.values
-                          .map((q) => DropdownMenuItem(
-                                value: q,
-                                child: Text(q.shortLabel),
-                              ))
-                          .toList(),
-                      onChanged: (q) {
-                        if (q != null) c.setQuality(q);
-                      },
+                ),
+                if (_showStats) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
                     ),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () {
-                      setState(() {
-                        _defaultFitAll = !_defaultFitAll;
-                        _tileFitContain.clear();
-                      });
-                    },
-                    icon: Icon(
-                      _defaultFitAll
-                          ? Icons.fit_screen_rounded
-                          : Icons.aspect_ratio_rounded,
-                      size: 18,
-                      color: _defaultFitAll ? AppTheme.accent : null,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.78),
+                      borderRadius:
+                          BorderRadius.circular(AppTheme.radiusControl),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                      ),
                     ),
-                    tooltip: _defaultFitAll
-                        ? 'Fit full frame (all tiles)'
-                        : 'Auto fit (full screen shares)',
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () =>
-                        setState(() => _spotlightMode = !_spotlightMode),
-                    icon: Icon(
-                      _spotlightMode
-                          ? Icons.grid_view_rounded
-                          : Icons.picture_in_picture_rounded,
-                      size: 18,
-                    ),
-                    tooltip: _spotlightMode ? 'Grid layout' : 'Spotlight layout',
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () =>
-                        setState(() => _mirrorLocal = !_mirrorLocal),
-                    icon: Icon(
-                      Icons.flip_rounded,
-                      size: 18,
-                      color: _mirrorLocal ? AppTheme.accent : null,
-                    ),
-                    tooltip: 'Mirror self view',
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => setState(() => _showStats = !_showStats),
-                    icon: Icon(
-                      Icons.insights_rounded,
-                      size: 18,
-                      color: _showStats ? AppTheme.accent : null,
-                    ),
-                    tooltip: 'Call quality stats',
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: c.enterAndroidPip,
-                    icon: const Icon(
-                      Icons.picture_in_picture_alt_rounded,
-                      size: 18,
-                    ),
-                    tooltip: 'Android PiP',
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-
-        if (_showStats)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                border: Border.all(color: hairline),
-              ),
-              child: stats == null
-                  ? Text(
-                      'Sampling WebRTC call quality metrics…',
-                      style: AppTheme.monoStyle(context, fontSize: 11),
-                    )
-                  : Wrap(
-                      spacing: 12,
-                      runSpacing: 4,
-                      children: [
-                        Text(
-                          '↑ ${stats.outKbps.round()} kbps',
-                          style: AppTheme.monoStyle(context,
-                              fontSize: 11, fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          '↓ ${stats.inKbps.round()} kbps',
-                          style: AppTheme.monoStyle(context,
-                              fontSize: 11, fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          'RTT ${stats.rttMs} ms',
-                          style: AppTheme.monoStyle(
-                            context,
-                            fontSize: 11,
-                            color: stats.rttMs > 180 ? AppTheme.danger : null,
-                          ),
-                        ),
-                        Text(
-                          'Loss ${stats.packetLossPct.toStringAsFixed(1)}%',
-                          style: AppTheme.monoStyle(
-                            context,
-                            fontSize: 11,
-                            color: stats.packetLossPct > 3.0
-                                ? AppTheme.danger
-                                : null,
-                          ),
-                        ),
-                        if (stats.resolution.isNotEmpty)
-                          Text(
-                            stats.resolution,
-                            style: AppTheme.monoStyle(context, fontSize: 11),
-                          ),
-                        if (stats.routeLabel.isNotEmpty)
-                          Text(
-                            stats.routeLabel,
+                    child: stats == null
+                        ? Text(
+                            'Sampling WebRTC metrics…',
                             style: AppTheme.monoStyle(
                               context,
                               fontSize: 11,
-                              color: AppTheme.accentText(isDark),
+                              color: Colors.white70,
                             ),
+                          )
+                        : Wrap(
+                            spacing: 10,
+                            runSpacing: 4,
+                            children: [
+                              Text(
+                                '↑ ${stats.outKbps.round()}k',
+                                style: AppTheme.monoStyle(
+                                  context,
+                                  fontSize: 11,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                '↓ ${stats.inKbps.round()}k',
+                                style: AppTheme.monoStyle(
+                                  context,
+                                  fontSize: 11,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                '${stats.rttMs} ms',
+                                style: AppTheme.monoStyle(
+                                  context,
+                                  fontSize: 11,
+                                  color: stats.rttMs > 180
+                                      ? const Color(0xFFF87171)
+                                      : Colors.white,
+                                ),
+                              ),
+                              Text(
+                                'Loss ${stats.packetLossPct.toStringAsFixed(1)}%',
+                                style: AppTheme.monoStyle(
+                                  context,
+                                  fontSize: 11,
+                                  color: stats.packetLossPct > 3.0
+                                      ? const Color(0xFFF87171)
+                                      : Colors.white70,
+                                ),
+                              ),
+                              if (stats.resolution.isNotEmpty)
+                                Text(
+                                  stats.resolution,
+                                  style: AppTheme.monoStyle(
+                                    context,
+                                    fontSize: 11,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                            ],
                           ),
-                      ],
-                    ),
+                  ),
+                ],
+              ],
             ),
           ),
 
-        // Interactive Movable Video Stage
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final stageW = constraints.maxWidth;
-              final stageH = constraints.maxHeight;
-              final maxX = (stageW - pipSize.width - 10).clamp(10.0, stageW);
-              final maxY = (stageH - pipSize.height - 10).clamp(10.0, stageH);
-
-              if (!_pipOffsetInitialized) {
-                _pipOffset.value = Offset(
-                  (stageW - pipSize.width - 14).clamp(10.0, maxX),
-                  (stageH - pipSize.height - 14).clamp(10.0, maxY),
-                );
-                _pipOffsetInitialized = true;
-              } else {
-                // Keep inside bounds smoothly after rotation or resize
-                final cur = _pipOffset.value;
-                final cx = cur.dx.clamp(10.0, maxX);
-                final cy = cur.dy.clamp(10.0, maxY);
-                if (cx != cur.dx || cy != cur.dy) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && !_disposed) {
-                      _pipOffset.value = Offset(cx, cy);
-                    }
-                  });
-                }
-              }
-
-              if (!_spotlightMode) {
-                final allIds = [..._tileOrder, _localTileId];
-                final hasWideFeed = _tileOrder.any((pid) {
-                  final p = c.peers[pid];
-                  if (p?.screenSharing == true) return true;
-                  final v = _remoteRenderers[pid]?.value;
-                  return v != null && v.height > 0 && v.width > v.height * 1.18;
-                }) || c.webrtc.isScreenSharing;
-                final isLandscapeScreen = stageW > stageH;
-                final crossAxisCount = allIds.length <= 2
-                    ? (isLandscapeScreen && allIds.length == 2 ? 2 : 1)
-                    : 2;
-                final aspectRatio = allIds.length <= 2
-                    ? (hasWideFeed ? 1.55 : (isLandscapeScreen ? 1.25 : 1.12))
-                    : (hasWideFeed ? 1.18 : 0.85);
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                  child: Column(
-                    children: [
-                      if (allIds.length > 1)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            'Hold & drag to swap · Tap Fit/Expand to adjust view',
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(fontSize: 11),
+          // Bottom Center Floating Dark Dock (matches HTML Ea dock exactly)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 12,
+            child: SafeArea(
+              top: false,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF14161B).withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _DockIconButton(
+                          icon: c.webrtc.micMuted
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_rounded,
+                          tooltip: c.webrtc.micMuted ? 'Unmute' : 'Mute',
+                          dangerOff: c.webrtc.micMuted,
+                          onTap: c.toggleMic,
+                        ),
+                        const SizedBox(width: 6),
+                        _DockIconButton(
+                          icon: activeLocalVideo
+                              ? Icons.videocam_rounded
+                              : Icons.videocam_off_rounded,
+                          tooltip: activeLocalVideo
+                              ? 'Turn camera off'
+                              : 'Turn camera on',
+                          dangerOff: !activeLocalVideo,
+                          onTap: () =>
+                              c.toggleCam().then((_) => _syncStreams()),
+                        ),
+                        const SizedBox(width: 6),
+                        _DockIconButton(
+                          icon: Icons.cameraswitch_rounded,
+                          tooltip: 'Switch camera',
+                          onTap: c.webrtc.isScreenSharing
+                              ? null
+                              : c.webrtc.switchCamera,
+                        ),
+                        const SizedBox(width: 6),
+                        _DockIconButton(
+                          icon: c.webrtc.isScreenSharing
+                              ? Icons.stop_screen_share_rounded
+                              : Icons.screen_share_rounded,
+                          tooltip: c.webrtc.isScreenSharing
+                              ? 'Stop presenting'
+                              : 'Share screen',
+                          activeGreen: c.webrtc.isScreenSharing,
+                          loading: c.screenShareBusy,
+                          onTap: c.screenShareBusy
+                              ? null
+                              : () => c
+                                  .toggleScreenShare()
+                                  .then((_) => _syncStreams()),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 22,
+                          margin: const EdgeInsets.symmetric(horizontal: 8),
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                        _DockIconButton(
+                          icon: _audioRouteIcon(c.audioOutputRoute),
+                          tooltip: 'Audio output: ${c.audioOutputRoute.label}',
+                          onTap: () => _showAudioOutputSheet(context, c),
+                        ),
+                        const SizedBox(width: 6),
+                        _DockIconButton(
+                          icon: Icons.tune_rounded,
+                          tooltip: 'Layout & quality',
+                          onTap: () => _showLayoutAndQualitySheet(context, c),
+                        ),
+                        const SizedBox(width: 6),
+                        _DockIconButton(
+                          icon: Icons.picture_in_picture_alt_rounded,
+                          tooltip: 'Picture-in-Picture',
+                          onTap: c.enterAndroidPip,
+                        ),
+                        Container(
+                          width: 1,
+                          height: 22,
+                          margin: const EdgeInsets.symmetric(horizontal: 8),
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                        Tooltip(
+                          message: 'End call',
+                          child: Material(
+                            color: AppTheme.danger,
+                            borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => c.endCall(notifyPeers: true),
+                              child: const SizedBox(
+                                width: 46,
+                                height: 42,
+                                child: Icon(
+                                  Icons.call_end_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                      Expanded(
-                        child: GridView.builder(
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: crossAxisCount,
-                            childAspectRatio: aspectRatio,
-                            crossAxisSpacing: 10,
-                            mainAxisSpacing: 10,
-                          ),
-                          itemCount: allIds.length,
-                          itemBuilder: (_, idx) {
-                            final id = allIds[idx];
-                            final isLocal = id == _localTileId;
-                            final peer = isLocal ? null : c.peers[id];
-                            final routeTag = peer == null
-                                ? null
-                                : [
-                                    if (peer.ipFamily != null) peer.ipFamily!,
-                                    if (peer.latencyMs > 0)
-                                      '${peer.latencyMs}ms',
-                                  ].join(' · ');
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-                            final tile = _buildVideoTile(
-                              id: id,
-                              label: isLocal ? 'You' : (peer?.name ?? 'Peer'),
-                              initials: isLocal
-                                  ? myInitials
-                                  : (peer?.initials ?? '?'),
-                              renderer: isLocal
-                                  ? (_localInitialized ? _localRenderer : null)
-                                  : _remoteRenderers[id],
-                              showVideo: isLocal
-                                  ? activeLocalVideo
-                                  : _peerHasVideo(id),
-                              mirror: isLocal && _mirrorLocal,
-                              micMuted: isLocal
-                                  ? c.webrtc.micMuted
-                                  : (peer?.micMuted ?? false),
-                              screenSharing: isLocal
-                                  ? c.webrtc.isScreenSharing
-                                  : (peer?.screenSharing ?? false),
-                              badgeText:
-                                  (routeTag != null && routeTag.isNotEmpty)
-                                      ? routeTag
-                                      : null,
-                              highlighted: _dragHoverId == id,
-                              onTap: () {
-                                setState(() {
-                                  _pinnedPeerId = id;
-                                  _spotlightMode = true;
-                                });
-                              },
-                            );
-                            return _buildDraggableGridTile(id: id, child: tile);
+  Future<void> _showLayoutAndQualitySheet(
+    BuildContext context,
+    AppController c,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => ListenableBuilder(
+        listenable: c,
+        builder: (_, __) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).dividerColor,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    'Layout & Quality',
+                    style: AppTheme.headingStyle(ctx, fontSize: 17),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'STAGE LAYOUT',
+                    style: AppTheme.monoStyle(
+                      ctx,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _SheetToggleButton(
+                          icon: Icons.picture_in_picture_rounded,
+                          label: 'Spotlight',
+                          selected: _spotlightMode,
+                          isDark: isDark,
+                          onTap: () {
+                            setState(() => _spotlightMode = true);
+                            Navigator.pop(ctx);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _SheetToggleButton(
+                          icon: Icons.grid_view_rounded,
+                          label: 'Grid',
+                          selected: !_spotlightMode,
+                          isDark: isDark,
+                          onTap: () {
+                            setState(() => _spotlightMode = false);
+                            Navigator.pop(ctx);
                           },
                         ),
                       ),
                     ],
                   ),
-                );
-              }
-
-              // Spotlight Mode with GPU-composited zero-lag draggable floating tile
-              final spotlightId = hasRemote
-                  ? ((_pinnedPeerId == _localTileId ||
-                          (_pinnedPeerId != null &&
-                              _tileOrder.contains(_pinnedPeerId)))
-                      ? _pinnedPeerId!
-                      : _tileOrder.first)
-                  : _localTileId;
-
-              final floatingId = hasRemote
-                  ? (spotlightId == _localTileId
-                      ? _tileOrder.first
-                      : _localTileId)
-                  : null;
-
-              final extraRemoteIds = hasRemote
-                  ? _tileOrder
-                      .where((id) => id != spotlightId && id != floatingId)
-                      .toList()
-                  : const <String>[];
-
-              Widget buildById(String id, {bool compact = false}) {
-                final isLocal = id == _localTileId;
-                final peer = isLocal ? null : c.peers[id];
-                final routeTag = peer == null
-                    ? null
-                    : [
-                        if (peer.ipFamily != null) peer.ipFamily!,
-                        if (peer.latencyMs > 0) '${peer.latencyMs}ms',
-                      ].join(' · ');
-
-                return _buildVideoTile(
-                  id: id,
-                  label: isLocal ? 'You' : (peer?.name ?? 'Peer'),
-                  initials: isLocal ? myInitials : (peer?.initials ?? '?'),
-                  renderer: isLocal
-                      ? (_localInitialized ? _localRenderer : null)
-                      : _remoteRenderers[id],
-                  showVideo: isLocal ? activeLocalVideo : _peerHasVideo(id),
-                  mirror: isLocal && _mirrorLocal,
-                  micMuted:
-                      isLocal ? c.webrtc.micMuted : (peer?.micMuted ?? false),
-                  screenSharing: isLocal
-                      ? c.webrtc.isScreenSharing
-                      : (peer?.screenSharing ?? false),
-                  badgeText: (routeTag != null && routeTag.isNotEmpty)
-                      ? routeTag
-                      : null,
-                  isCompact: compact,
-                  highlighted: _dragHoverId == id,
-                  onTap: compact
-                      ? () {
-                          setState(() => _pipSizeStep = (_pipSizeStep + 1) % 3);
-                        }
-                      : null,
-                  onDoubleTap: compact
-                      ? () => _swapTiles(id, spotlightId)
-                      : (floatingId != null
-                          ? () => _swapTiles(floatingId, spotlightId)
-                          : null),
-                );
-              }
-
-              // Build floating tile ONCE outside ValueListenableBuilder so dragging
-              // never rebuilds the tile or RTCVideoView!
-              final Widget? floatingTileChild = floatingId == null
-                  ? null
-                  : RepaintBoundary(
-                      child: SizedBox(
-                        width: pipSize.width,
-                        height: pipSize.height,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onPanUpdate: (details) {
-                            final cur = _pipOffset.value;
-                            _pipOffset.value = Offset(
-                              (cur.dx + details.delta.dx).clamp(10.0, maxX),
-                              (cur.dy + details.delta.dy).clamp(10.0, maxY),
-                            );
-                          },
-                          child: buildById(floatingId, compact: true),
-                        ),
-                      ),
-                    );
-
-              return Stack(
-                children: [
-                  Positioned.fill(
-                    child: RepaintBoundary(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                        child: buildById(spotlightId, compact: false),
-                      ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'VIDEO QUALITY',
+                    style: AppTheme.monoStyle(
+                      ctx,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-
-                  if (!hasRemote)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: 18,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.62),
-                            borderRadius:
-                                BorderRadius.circular(AppTheme.radiusControl),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
-                          ),
-                          child: const Text(
-                            'Waiting for peer to join the call…',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-
-                  if (extraRemoteIds.isNotEmpty)
-                    Positioned(
-                      left: 16,
-                      bottom: 14,
-                      right: pipSize.width + 26,
-                      height: 100,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: extraRemoteIds.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) {
-                          final pid = extraRemoteIds[i];
-                          return SizedBox(
-                            width: 82,
-                            child: GestureDetector(
-                              onTap: () =>
-                                  setState(() => _pinnedPeerId = pid),
-                              child: buildById(pid, compact: true),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-
-                  // Pure GPU-composited Transform.translate drag (zero layout/blur rebuilds!)
-                  if (floatingTileChild != null)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      child: ValueListenableBuilder<Offset>(
-                        valueListenable: _pipOffset,
-                        child: floatingTileChild,
-                        builder: (_, offset, child) => Transform.translate(
-                          offset: offset,
-                          child: child,
-                        ),
-                      ),
-                    ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: VideoQualityPreset.values.map((q) {
+                      final sel = c.videoQuality == q;
+                      return ChoiceChip(
+                        label: Text(q.shortLabel),
+                        selected: sel,
+                        onSelected: (_) => c.setQuality(q),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Fit full frame (no crop)'),
+                    value: _defaultFitAll,
+                    onChanged: (v) {
+                      setState(() {
+                        _defaultFitAll = v;
+                        _tileFitContain.clear();
+                      });
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Mirror self camera'),
+                    value: _mirrorLocal,
+                    onChanged: (v) => setState(() => _mirrorLocal = v),
+                  ),
                 ],
-              );
-            },
-          ),
-        ),
-
-        // Compact 1px Hairline Call Controls Dock
-        RepaintBoundary(
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).cardTheme.color,
-                  borderRadius: BorderRadius.circular(AppTheme.radiusModal),
-                  border: Border.all(color: hairline),
-                ),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    IconButton.filledTonal(
-                      onPressed: c.toggleMic,
-                      icon: Icon(c.webrtc.micMuted
-                          ? Icons.mic_off_rounded
-                          : Icons.mic_rounded),
-                      tooltip: c.webrtc.micMuted ? 'Unmute' : 'Mute',
-                    ),
-                    IconButton.filledTonal(
-                      onPressed: () =>
-                          c.toggleCam().then((_) => _syncStreams()),
-                      icon: Icon(activeLocalVideo
-                          ? Icons.videocam_rounded
-                          : Icons.videocam_off_rounded),
-                      tooltip:
-                          activeLocalVideo ? 'Turn camera off' : 'Turn camera on',
-                    ),
-                    IconButton.filledTonal(
-                      onPressed: c.webrtc.isScreenSharing
-                          ? null
-                          : c.webrtc.switchCamera,
-                      icon: const Icon(Icons.cameraswitch_rounded),
-                      tooltip: 'Switch camera',
-                    ),
-                    IconButton.filledTonal(
-                      onPressed: () => _showAudioOutputSheet(context, c),
-                      icon: Icon(_audioRouteIcon(c.audioOutputRoute)),
-                      tooltip: 'Audio output: ${c.audioOutputRoute.label}',
-                    ),
-                    IconButton.filledTonal(
-                      style: c.webrtc.isScreenSharing
-                          ? IconButton.styleFrom(
-                              backgroundColor: AppTheme.accent,
-                              foregroundColor: Colors.white,
-                            )
-                          : null,
-                      onPressed: c.screenShareBusy
-                          ? null
-                          : () => c.toggleScreenShare().then((_) => _syncStreams()),
-                      icon: c.screenShareBusy
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: c.webrtc.isScreenSharing
-                                    ? Colors.white
-                                    : null,
-                              ),
-                            )
-                          : Icon(
-                              c.webrtc.isScreenSharing
-                                  ? Icons.stop_screen_share_rounded
-                                  : Icons.screen_share_rounded,
-                              color: c.webrtc.isScreenSharing ? Colors.white : null,
-                            ),
-                      tooltip: c.webrtc.isScreenSharing
-                          ? 'Stop sharing'
-                          : 'Share screen',
-                    ),
-                    IconButton.filled(
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppTheme.danger,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: () => c.endCall(notifyPeers: true),
-                      icon: const Icon(Icons.call_end_rounded,
-                          color: Colors.white),
-                      tooltip: 'End call',
-                    ),
-                  ],
-                ),
               ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DockIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+  final bool dangerOff;
+  final bool activeGreen;
+  final bool loading;
+
+  const _DockIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.dangerOff = false,
+    this.activeGreen = false,
+    this.loading = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = activeGreen
+        ? const Color(0xFF059669)
+        : (dangerOff
+            ? Colors.redAccent.withValues(alpha: 0.22)
+            : Colors.white.withValues(alpha: 0.09));
+    final fg = dangerOff ? const Color(0xFFFCA5A5) : Colors.white;
+    final border = dangerOff
+        ? Border.all(color: Colors.redAccent.withValues(alpha: 0.35))
+        : null;
+
+    return Tooltip(
+      message: tooltip,
+      child: Opacity(
+        opacity: onTap == null && !loading ? 0.35 : 1.0,
+        child: Material(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: border,
+              ),
+              child: loading
+                  ? const Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      ),
+                    )
+                  : Icon(icon, size: 19, color: fg),
             ),
           ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _SheetToggleButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _SheetToggleButton({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected
+          ? AppTheme.accent.withValues(alpha: 0.14)
+          : (isDark ? AppTheme.inputDark : AppTheme.inputLight),
+      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+        onTap: onTap,
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+            border: Border.all(
+              color: selected ? AppTheme.accent : Theme.of(context).dividerColor,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 17,
+                color: selected ? AppTheme.accentText(isDark) : null,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

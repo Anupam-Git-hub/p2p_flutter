@@ -18,11 +18,15 @@ class MapTab extends StatefulWidget {
 
 class _MapTabState extends State<MapTab> {
   final _mapCtrl = MapController();
+  final ValueNotifier<LatLng?> _pickerCenter = ValueNotifier<LatLng?>(null);
+
   String? _selectedPinId;
   bool _selectedMeetup = false;
+  bool _pickingMeetup = false;
 
   @override
   void dispose() {
+    _pickerCenter.dispose();
     _mapCtrl.dispose();
     super.dispose();
   }
@@ -73,17 +77,30 @@ class _MapTabState extends State<MapTab> {
       _mapCtrl.fitCamera(
         CameraFit.coordinates(
           coordinates: pts,
-          padding: const EdgeInsets.all(56),
+          padding: const EdgeInsets.fromLTRB(56, 100, 56, 96),
         ),
       );
     }
   }
 
-  void _dropMeetupAtCenter() {
-    final c = widget.controller;
-    final center = _mapCtrl.camera.center;
-    c.setMeetupPin(center.latitude, center.longitude);
+  void _enterMeetupPickMode({LatLng? focus}) {
+    final center = focus ?? _mapCtrl.camera.center;
+    if (focus != null) {
+      _mapCtrl.move(focus, _mapCtrl.camera.zoom < 14 ? 15 : _mapCtrl.camera.zoom);
+    }
+    _pickerCenter.value = center;
     setState(() {
+      _pickingMeetup = true;
+      _selectedPinId = null;
+      _selectedMeetup = false;
+    });
+  }
+
+  void _commitMeetupPin(LatLng target) {
+    final c = widget.controller;
+    c.setMeetupPin(target.latitude, target.longitude);
+    setState(() {
+      _pickingMeetup = false;
       _selectedPinId = null;
       _selectedMeetup = true;
     });
@@ -127,6 +144,8 @@ class _MapTabState extends State<MapTab> {
     final c = widget.controller;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hairline = Theme.of(context).dividerColor;
+    final glassBg =
+        (isDark ? const Color(0xFF111216) : Colors.white).withValues(alpha: 0.94);
 
     final pins = c.locationPins.values.toList();
     final meetup = c.meetupPin;
@@ -146,7 +165,7 @@ class _MapTabState extends State<MapTab> {
         break;
       }
     }
-    final center = pins.isNotEmpty
+    final initialCenter = pins.isNotEmpty
         ? LatLng(pins.first.lat, pins.first.lng)
         : (meetup != null
             ? LatLng(meetup.lat, meetup.lng)
@@ -166,491 +185,839 @@ class _MapTabState extends State<MapTab> {
         ? '${c.formatDistance(c.distanceMetersBetween(selfPin.lat, selfPin.lng, meetup.lat, meetup.lng))} ${c.compassBearing(selfPin.lat, selfPin.lng, meetup.lat, meetup.lng)}'
         : null;
 
-    return Column(
+    final hasDetailOpen =
+        selectedPin != null || (_selectedMeetup && meetup != null);
+    final intervalVal =
+        const [10, 15, 30, 60, 90, 120, 300, 600].contains(c.locationIntervalSec)
+            ? c.locationIntervalSec
+            : 15;
+
+    return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color,
-              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
-              border: Border.all(color: hairline),
+        // Full-bleed interactive map canvas (matches HTML Ec viewport)
+        Positioned.fill(
+          child: FlutterMap(
+            mapController: _mapCtrl,
+            options: MapOptions(
+              initialCenter: initialCenter,
+              initialZoom: (pins.isNotEmpty || meetup != null) ? 14 : 4,
+              onPositionChanged: (camera, _) {
+                if (_pickingMeetup) {
+                  _pickerCenter.value = camera.center;
+                }
+              },
+              onTap: (_, latLng) {
+                if (_pickingMeetup) {
+                  _commitMeetupPin(latLng);
+                  return;
+                }
+                if (_selectedPinId != null || _selectedMeetup) {
+                  setState(() {
+                    _selectedPinId = null;
+                    _selectedMeetup = false;
+                  });
+                }
+              },
+              onLongPress: (_, latLng) {
+                _commitMeetupPin(latLng);
+              },
             ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  FilledButton.icon(
-                    onPressed: _confirmAndStartGps,
-                    style: FilledButton.styleFrom(
-                      backgroundColor:
-                          c.sharingLocation ? AppTheme.danger : null,
-                      foregroundColor: c.sharingLocation ? Colors.white : null,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                    ),
-                    icon: Icon(
-                      c.sharingLocation
-                          ? Icons.location_off
-                          : Icons.my_location,
-                      size: 16,
-                    ),
-                    label: Text(
-                      c.sharingLocation ? 'Stop GPS' : 'Share GPS',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: _dropMeetupAtCenter,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 8,
-                      ),
-                    ),
-                    icon: const Icon(
-                      Icons.flag_rounded,
-                      size: 16,
-                      color: Color(0xFFF59E0B),
-                    ),
-                    label: Text(meetup == null ? 'Meet pin' : 'Move meet pin'),
-                  ),
-                  const SizedBox(width: 10),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      isDense: true,
-                      dropdownColor: Theme.of(context).colorScheme.surface,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                      value: const [10, 15, 30, 60, 90, 120, 300, 600]
-                              .contains(c.locationIntervalSec)
-                          ? c.locationIntervalSec
-                          : 15,
-                      items: const [10, 15, 30, 60, 90, 120, 300, 600]
-                          .map((s) => DropdownMenuItem(
-                                value: s,
-                                child: Text(s < 60 ? '${s}s' : '${s ~/ 60}m'),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) c.setLocationInterval(v);
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<MapTileStyle>(
-                      isDense: true,
-                      dropdownColor: Theme.of(context).colorScheme.surface,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                      value: c.mapTileStyle,
-                      items: MapTileStyle.values
-                          .map((s) =>
-                              DropdownMenuItem(value: s, child: Text(s.label)))
-                          .toList(),
-                      onChanged: (s) {
-                        if (s != null) {
-                          c.mapTileStyle = s;
-                          setState(() {});
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed:
-                        (pins.isEmpty && meetup == null) ? null : _fitPins,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                    icon: const Icon(Icons.fit_screen, size: 16),
-                    label: const Text('Fit'),
-                  ),
-                ],
+            children: [
+              TileLayer(
+                urlTemplate: c.mapTileStyle.urlTemplate,
+                userAgentPackageName: 'com.p2proom.app',
               ),
-            ),
-          ),
-        ),
-        if (remotePinsWithDist.isNotEmpty || meetup != null)
-          SizedBox(
-            height: 36,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              children: [
-                if (meetup != null)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
-                      onTap: () {
-                        _mapCtrl.move(LatLng(meetup.lat, meetup.lng), 15);
-                        setState(() {
-                          _selectedPinId = null;
-                          _selectedMeetup = true;
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius:
-                              BorderRadius.circular(AppTheme.radiusControl),
-                          color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
-                          border: Border.all(
-                            color:
-                                const Color(0xFFF59E0B).withValues(alpha: 0.45),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.flag_rounded,
-                              size: 14,
-                              color: Color(0xFFD97706),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              meetupDistLabel != null
-                                  ? '${meetup.label} · $meetupDistLabel'
-                                  : meetup.label,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+              if (c.mapTileStyle.overlayUrlTemplate != null)
+                TileLayer(
+                  urlTemplate: c.mapTileStyle.overlayUrlTemplate!,
+                  userAgentPackageName: 'com.p2proom.app',
+                ),
+              if (selectedPin != null && selectedPin.accuracy > 0)
+                CircleLayer(
+                  circles: [
+                    CircleMarker(
+                      point: LatLng(selectedPin.lat, selectedPin.lng),
+                      radius: selectedPin.accuracy,
+                      useRadiusInMeter: true,
+                      color: (selectedPin.isSelf ? AppTheme.accent : AppTheme.info)
+                          .withValues(alpha: 0.16),
+                      borderColor:
+                          (selectedPin.isSelf ? AppTheme.accent : AppTheme.info)
+                              .withValues(alpha: 0.55),
+                      borderStrokeWidth: 1.5,
                     ),
-                  ),
-                ...remotePinsWithDist.map((item) {
-                  final p = item.pin;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      borderRadius:
-                          BorderRadius.circular(AppTheme.radiusControl),
-                      onTap: () {
-                        _mapCtrl.move(LatLng(p.lat, p.lng), 15);
-                        setState(() {
-                          _selectedMeetup = false;
-                          _selectedPinId = p.peerId;
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius:
-                              BorderRadius.circular(AppTheme.radiusControl),
-                          color: Theme.of(context).cardTheme.color,
-                          border: Border.all(color: hairline),
-                        ),
-                        child: Row(
+                  ],
+                ),
+              MarkerLayer(
+                markers: [
+                  ...pins.map((pin) {
+                    final isSelected = selectedPin?.peerId == pin.peerId;
+                    final pinColor =
+                        pin.isSelf ? AppTheme.accent : AppTheme.info;
+                    return Marker(
+                      point: LatLng(pin.lat, pin.lng),
+                      width: 120,
+                      height: 66,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (_pickingMeetup) {
+                            _commitMeetupPin(LatLng(pin.lat, pin.lng));
+                            return;
+                          }
+                          setState(() {
+                            _selectedMeetup = false;
+                            _selectedPinId = isSelected ? null : pin.peerId;
+                          });
+                        },
+                        child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Container(
-                              width: 7,
-                              height: 7,
-                              decoration: const BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: AppTheme.info,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: pinColor,
+                                borderRadius: BorderRadius.circular(8),
+                                border: isSelected
+                                    ? Border.all(
+                                        color: Colors.white,
+                                        width: 1.5,
+                                      )
+                                    : null,
+                              ),
+                              child: Text(
+                                pin.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              item.distLabel != null
-                                  ? '${p.name} · ${item.distLabel}'
-                                  : p.name,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                            Icon(
+                              Icons.location_on,
+                              color: pinColor,
+                              size: isSelected ? 32 : 28,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                  if (meetup != null)
+                    Marker(
+                      point: LatLng(meetup.lat, meetup.lng),
+                      width: 126,
+                      height: 68,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (_pickingMeetup) {
+                            _commitMeetupPin(LatLng(meetup.lat, meetup.lng));
+                            return;
+                          }
+                          setState(() {
+                            _selectedPinId = null;
+                            _selectedMeetup = !_selectedMeetup;
+                          });
+                        },
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
                               ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFD97706),
+                                borderRadius: BorderRadius.circular(8),
+                                border: _selectedMeetup
+                                    ? Border.all(
+                                        color: Colors.white,
+                                        width: 1.5,
+                                      )
+                                    : null,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.flag_rounded,
+                                    size: 11,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      meetup.label,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.assistant_photo_rounded,
+                              color: const Color(0xFFD97706),
+                              size: _selectedMeetup ? 34 : 30,
                             ),
                           ],
                         ),
                       ),
                     ),
-                  );
-                }),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // Center targeting crosshair for finger-friendly Meet Pin placement
+        if (_pickingMeetup)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFD97706),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.white, width: 1.5),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.flag_rounded,
+                            size: 11,
+                            color: Colors.white,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'Meet here',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.assistant_photo_rounded,
+                      size: 36,
+                      color: Color(0xFFD97706),
+                    ),
+                    Container(
+                      width: 14,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xFFD97706).withValues(alpha: 0.25),
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                    ),
+                    const SizedBox(height: 36),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+        // Top floating overlay (top-left action cluster + top-right Map layer select)
+        Positioned(
+          top: 12,
+          left: 12,
+          right: 12,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    // Primary GPS toggle (matches HTML "Share live location" / "Stop sharing")
+                    Material(
+                      color: c.sharingLocation
+                          ? AppTheme.danger
+                          : (isDark
+                              ? const Color(0xFFF4F5F7)
+                              : const Color(0xFF09090B)),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                      child: InkWell(
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusControl),
+                        onTap: _confirmAndStartGps,
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                c.sharingLocation
+                                    ? Icons.stop_rounded
+                                    : Icons.my_location_rounded,
+                                size: 15,
+                                color: c.sharingLocation
+                                    ? Colors.white
+                                    : (isDark
+                                        ? const Color(0xFF09090B)
+                                        : Colors.white),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                c.sharingLocation
+                                    ? 'Stop sharing'
+                                    : 'Share live location',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.sharingLocation
+                                      ? Colors.white
+                                      : (isDark
+                                          ? const Color(0xFF09090B)
+                                          : Colors.white),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // Fit pins
+                    _FloatingMapChipButton(
+                      glassBg: glassBg,
+                      hairline: hairline,
+                      icon: Icons.fit_screen_rounded,
+                      label: 'Fit pins',
+                      onTap: (pins.isEmpty && meetup == null) ? null : _fitPins,
+                    ),
+
+                    // Android Meet Pin touch placement toggle
+                    _FloatingMapChipButton(
+                      glassBg: _pickingMeetup
+                          ? const Color(0xFFD97706)
+                          : glassBg,
+                      hairline: _pickingMeetup
+                          ? const Color(0xFFD97706)
+                          : hairline,
+                      icon: Icons.flag_rounded,
+                      iconColor: _pickingMeetup
+                          ? Colors.white
+                          : const Color(0xFFD97706),
+                      textColor: _pickingMeetup ? Colors.white : null,
+                      label: _pickingMeetup
+                          ? 'Placing…'
+                          : (meetup == null ? 'Meet pin' : 'Move meet pin'),
+                      onTap: () {
+                        if (_pickingMeetup) {
+                          setState(() => _pickingMeetup = false);
+                        } else {
+                          _enterMeetupPickMode();
+                        }
+                      },
+                    ),
+
+                    // Update interval floating select
+                    Container(
+                      height: 36,
+                      padding: const EdgeInsets.only(left: 10, right: 6),
+                      decoration: BoxDecoration(
+                        color: glassBg,
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusControl),
+                        border: Border.all(color: hairline),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.schedule_rounded,
+                            size: 14,
+                            color: Theme.of(context).textTheme.bodySmall?.color,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Interval',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color:
+                                  Theme.of(context).textTheme.bodySmall?.color,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          DropdownButtonHideUnderline(
+                            child: DropdownButton<int>(
+                              isDense: true,
+                              dropdownColor:
+                                  Theme.of(context).colorScheme.surface,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.copyWith(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                              value: intervalVal,
+                              items: const [10, 15, 30, 60, 90, 120, 300, 600]
+                                  .map(
+                                    (s) => DropdownMenuItem(
+                                      value: s,
+                                      child: Text(s < 60 ? '${s}s' : '${s ~/ 60}m'),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) c.setLocationInterval(v);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+
+              // Top-right Map Layer selector (matches HTML top-right dropdown)
+              Container(
+                height: 36,
+                padding: const EdgeInsets.only(left: 9, right: 6),
+                decoration: BoxDecoration(
+                  color: glassBg,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                  border: Border.all(color: hairline),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.layers_outlined,
+                      size: 14,
+                      color: Theme.of(context).textTheme.bodySmall?.color,
+                    ),
+                    const SizedBox(width: 5),
+                    DropdownButtonHideUnderline(
+                      child: DropdownButton<MapTileStyle>(
+                        isDense: true,
+                        dropdownColor: Theme.of(context).colorScheme.surface,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                        value: c.mapTileStyle,
+                        items: MapTileStyle.values
+                            .map(
+                              (s) => DropdownMenuItem(
+                                value: s,
+                                child: Text(s.label),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (s) {
+                          if (s != null) {
+                            c.mapTileStyle = s;
+                            setState(() {});
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // Subtle instruction banner when touch-placing the Meet pin
+        if (_pickingMeetup)
+          Positioned(
+            top: 98,
+            left: 16,
+            right: 16,
+            child: IgnorePointer(
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: const Text(
+                    'Move map under target or tap anywhere on map',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        // Bottom-right Zoom & Center-on-me floating rail
+        if (!hasDetailOpen && !_pickingMeetup)
+          Positioned(
+            right: 12,
+            bottom: 14,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _MapOverlayIconButton(
+                  icon: Icons.add_rounded,
+                  tooltip: 'Zoom in',
+                  onTap: () => _mapCtrl.move(
+                    _mapCtrl.camera.center,
+                    (_mapCtrl.camera.zoom + 1).clamp(2.0, 18.0),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                _MapOverlayIconButton(
+                  icon: Icons.remove_rounded,
+                  tooltip: 'Zoom out',
+                  onTap: () => _mapCtrl.move(
+                    _mapCtrl.camera.center,
+                    (_mapCtrl.camera.zoom - 1).clamp(2.0, 18.0),
+                  ),
+                ),
+                if (selfPin != null) ...[
+                  const SizedBox(height: 6),
+                  _MapOverlayIconButton(
+                    icon: Icons.gps_fixed_rounded,
+                    tooltip: 'Center on me',
+                    onTap: () {
+                      _mapCtrl.move(
+                        LatLng(selfPin!.lat, selfPin.lng),
+                        15.5,
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
           ),
-        if (remotePinsWithDist.isNotEmpty || meetup != null)
-          const SizedBox(height: 6),
-        Expanded(
-          child: Stack(
-            children: [
-              FlutterMap(
-                mapController: _mapCtrl,
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: (pins.isNotEmpty || meetup != null) ? 14 : 4,
-                  onTap: (_, __) {
-                    if (_selectedPinId != null || _selectedMeetup) {
-                      setState(() {
-                        _selectedPinId = null;
-                        _selectedMeetup = false;
-                      });
-                    }
-                  },
-                  onLongPress: (_, latLng) {
-                    c.setMeetupPin(latLng.latitude, latLng.longitude);
-                    setState(() {
-                      _selectedPinId = null;
-                      _selectedMeetup = true;
-                    });
-                    c.showToast('Dropped "Meet here" pin for room.');
-                  },
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: c.mapTileStyle.urlTemplate,
-                    userAgentPackageName: 'com.p2proom.app',
-                  ),
-                  if (c.mapTileStyle.overlayUrlTemplate != null)
-                    TileLayer(
-                      urlTemplate: c.mapTileStyle.overlayUrlTemplate!,
-                      userAgentPackageName: 'com.p2proom.app',
-                    ),
-                  if (selectedPin != null && selectedPin.accuracy > 0)
-                    CircleLayer(
-                      circles: [
-                        CircleMarker(
-                          point: LatLng(selectedPin.lat, selectedPin.lng),
-                          radius: selectedPin.accuracy,
-                          useRadiusInMeter: true,
-                          color: (selectedPin.isSelf
-                                  ? AppTheme.accent
-                                  : AppTheme.info)
-                              .withValues(alpha: 0.16),
-                          borderColor: (selectedPin.isSelf
-                                  ? AppTheme.accent
-                                  : AppTheme.info)
-                              .withValues(alpha: 0.55),
-                          borderStrokeWidth: 1.5,
-                        ),
-                      ],
-                    ),
-                  MarkerLayer(
-                    markers: [
-                      ...pins.map((pin) {
-                        final isSelected = selectedPin?.peerId == pin.peerId;
-                        final pinColor =
-                            pin.isSelf ? AppTheme.accent : AppTheme.info;
-                        return Marker(
-                          point: LatLng(pin.lat, pin.lng),
-                          width: 120,
-                          height: 66,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              setState(() {
-                                _selectedMeetup = false;
-                                _selectedPinId =
-                                    isSelected ? null : pin.peerId;
-                              });
-                            },
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
+
+        // Bottom-left compact status pill + peer distance chips (matches HTML bottom-3 left-3)
+        if (!hasDetailOpen && !_pickingMeetup)
+          Positioned(
+            left: 12,
+            bottom: 14,
+            right: 60,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (remotePinsWithDist.isNotEmpty || meetup != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: SizedBox(
+                      height: 32,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          if (meetup != null)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(
+                                  AppTheme.radiusControl,
+                                ),
+                                onTap: () {
+                                  _mapCtrl.move(
+                                    LatLng(meetup.lat, meetup.lng),
+                                    15,
+                                  );
+                                  setState(() {
+                                    _selectedPinId = null;
+                                    _selectedMeetup = true;
+                                  });
+                                },
+                                child: Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
+                                    horizontal: 9,
+                                    vertical: 5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: pinColor,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: isSelected
-                                        ? Border.all(
-                                            color: Colors.white,
-                                            width: 1.5,
-                                          )
-                                        : null,
-                                  ),
-                                  child: Text(
-                                    pin.name,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
+                                    borderRadius: BorderRadius.circular(
+                                      AppTheme.radiusControl,
                                     ),
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.location_on,
-                                  color: pinColor,
-                                  size: isSelected ? 32 : 28,
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }),
-                      if (meetup != null)
-                        Marker(
-                          point: LatLng(meetup.lat, meetup.lng),
-                          width: 126,
-                          height: 68,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              setState(() {
-                                _selectedPinId = null;
-                                _selectedMeetup = !_selectedMeetup;
-                              });
-                            },
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFD97706),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: _selectedMeetup
-                                        ? Border.all(
-                                            color: Colors.white,
-                                            width: 1.5,
-                                          )
-                                        : null,
+                                    color: glassBg,
+                                    border: Border.all(
+                                      color: const Color(0xFFF59E0B)
+                                          .withValues(alpha: 0.65),
+                                    ),
                                   ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       const Icon(
                                         Icons.flag_rounded,
-                                        size: 11,
-                                        color: Colors.white,
+                                        size: 13,
+                                        color: Color(0xFFD97706),
                                       ),
-                                      const SizedBox(width: 4),
-                                      Flexible(
-                                        child: Text(
-                                          meetup.label,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                          ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        meetupDistLabel != null
+                                            ? '${meetup.label} · $meetupDistLabel'
+                                            : meetup.label,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                                Icon(
-                                  Icons.assistant_photo_rounded,
-                                  color: const Color(0xFFD97706),
-                                  size: _selectedMeetup ? 34 : 30,
+                              ),
+                            ),
+                          ...remotePinsWithDist.map((item) {
+                            final p = item.pin;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(
+                                  AppTheme.radiusControl,
+                                ),
+                                onTap: () {
+                                  _mapCtrl.move(LatLng(p.lat, p.lng), 15);
+                                  setState(() {
+                                    _selectedMeetup = false;
+                                    _selectedPinId = p.peerId;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(
+                                      AppTheme.radiusControl,
+                                    ),
+                                    color: glassBg,
+                                    border: Border.all(color: hairline),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: const BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: AppTheme.info,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        item.distLabel != null
+                                            ? '${p.name} · ${item.distLabel}'
+                                            : p.name,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: glassBg,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                    border: Border.all(color: hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: c.sharingLocation
+                              ? AppTheme.accent
+                              : Theme.of(context).textTheme.bodySmall?.color,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          c.sharingLocation
+                              ? 'Sharing every ${c.locationIntervalSec}s'
+                                  '${selfPin != null && selfPin.accuracy > 0 ? ' · ±${selfPin.accuracy.round()} m' : ''}'
+                              : (pins.isEmpty && meetup == null
+                                  ? 'Long-press map or tap Meet pin'
+                                  : '${pins.length} live pin${pins.length == 1 ? '' : 's'}'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+        // Interactive Touch Meet-Pin confirmation bar (bottom)
+        if (_pickingMeetup)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 14,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(
+                    color: glassBg,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                    border: Border.all(
+                      color: const Color(0xFFD97706).withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: ValueListenableBuilder<LatLng?>(
+                    valueListenable: _pickerCenter,
+                    builder: (_, pos, __) {
+                      final target = pos ?? _mapCtrl.camera.center;
+                      final distStr = selfPin != null
+                          ? '${c.formatDistance(c.distanceMetersBetween(selfPin.lat, selfPin.lng, target.latitude, target.longitude))} ${c.compassBearing(selfPin.lat, selfPin.lng, target.latitude, target.longitude)} from you'
+                          : null;
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Place Meet Pin here',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  distStr != null
+                                      ? '$distStr · ${target.latitude.toStringAsFixed(4)}, ${target.longitude.toStringAsFixed(4)}'
+                                      : '${target.latitude.toStringAsFixed(5)}, ${target.longitude.toStringAsFixed(5)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.monoStyle(
+                                    context,
+                                    fontSize: 11,
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-
-              // Compact bottom-right zoom & quick-pin floating rail
-              if (selectedPin == null && !(_selectedMeetup && meetup != null))
-                Positioned(
-                  right: 12,
-                  bottom: 14,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _MapOverlayIconButton(
-                        icon: Icons.add_rounded,
-                        tooltip: 'Zoom in',
-                        onTap: () => _mapCtrl.move(
-                          _mapCtrl.camera.center,
-                          (_mapCtrl.camera.zoom + 1).clamp(2.0, 18.0),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      _MapOverlayIconButton(
-                        icon: Icons.remove_rounded,
-                        tooltip: 'Zoom out',
-                        onTap: () => _mapCtrl.move(
-                          _mapCtrl.camera.center,
-                          (_mapCtrl.camera.zoom - 1).clamp(2.0, 18.0),
-                        ),
-                      ),
-                      if (selfPin != null) ...[
-                        const SizedBox(height: 6),
-                        _MapOverlayIconButton(
-                          icon: Icons.gps_fixed_rounded,
-                          tooltip: 'Center on me',
-                          onTap: () {
-                            _mapCtrl.move(
-                              LatLng(selfPin!.lat, selfPin.lng),
-                              15.5,
-                            );
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-
-              // In-app coordinates, distance/bearing & meetup popup card
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 14,
-                child: AnimatedSwitcher(
-                  duration: AppTheme.motionDuration(context),
-                  switchInCurve: AppTheme.snappyCurve,
-                  switchOutCurve: AppTheme.snappyCurve,
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.08),
-                        end: Offset.zero,
-                      ).animate(anim),
-                      child: child,
-                    ),
-                  ),
-                  child: _buildPopupCard(
-                    context,
-                    c: c,
-                    isDark: isDark,
-                    hairline: hairline,
-                    selectedPin: selectedPin,
-                    selectedMeetup: _selectedMeetup ? meetup : null,
-                    selfPin: selfPin,
-                    meetupDistLabel: meetupDistLabel,
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _pickingMeetup = false),
+                            child: const Text('Cancel'),
+                          ),
+                          const SizedBox(width: 4),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFD97706),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                            ),
+                            onPressed: () => _commitMeetupPin(target),
+                            icon: const Icon(Icons.check_rounded, size: 16),
+                            label: const Text('Set Pin'),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
-            ],
+            ),
           ),
-        ),
+
+        // Selected pin / meetup popup detail card (matches HTML bottom-left card)
+        if (!_pickingMeetup)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 14,
+            child: AnimatedSwitcher(
+              duration: AppTheme.motionDuration(context),
+              switchInCurve: AppTheme.snappyCurve,
+              switchOutCurve: AppTheme.snappyCurve,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.08),
+                    end: Offset.zero,
+                  ).animate(anim),
+                  child: child,
+                ),
+              ),
+              child: _buildPopupCard(
+                context,
+                c: c,
+                isDark: isDark,
+                hairline: hairline,
+                selectedPin: selectedPin,
+                selectedMeetup: _selectedMeetup ? meetup : null,
+                selfPin: selfPin,
+                meetupDistLabel: meetupDistLabel,
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -710,9 +1077,7 @@ class _MapTabState extends State<MapTab> {
         child: Container(
           padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           decoration: BoxDecoration(
-            color: (isDark
-                    ? const Color(0xFF15181E)
-                    : Colors.white)
+            color: (isDark ? const Color(0xFF111216) : Colors.white)
                 .withValues(alpha: 0.96),
             borderRadius: BorderRadius.circular(AppTheme.radiusCard),
             border: Border.all(color: hairline),
@@ -840,7 +1205,19 @@ class _MapTabState extends State<MapTab> {
                       icon: const Icon(Icons.directions_rounded, size: 16),
                       label: const Text('Directions'),
                     ),
-                  if (isMeetup)
+                  if (isMeetup) ...[
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          _enterMeetupPickMode(focus: LatLng(lat, lng)),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.edit_location_alt_rounded, size: 16),
+                      label: const Text('Move'),
+                    ),
                     OutlinedButton.icon(
                       onPressed: () {
                         c.clearMeetupPin();
@@ -854,11 +1231,71 @@ class _MapTabState extends State<MapTab> {
                         ),
                       ),
                       icon: const Icon(Icons.close_rounded, size: 16),
-                      label: const Text('Clear pin'),
+                      label: const Text('Clear'),
                     ),
+                  ],
                 ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingMapChipButton extends StatelessWidget {
+  final Color glassBg;
+  final Color hairline;
+  final IconData icon;
+  final Color? iconColor;
+  final Color? textColor;
+  final String label;
+  final VoidCallback? onTap;
+
+  const _FloatingMapChipButton({
+    required this.glassBg,
+    required this.hairline,
+    required this.icon,
+    this.iconColor,
+    this.textColor,
+    required this.label,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = onTap == null;
+    return Opacity(
+      opacity: disabled ? 0.5 : 1.0,
+      child: Material(
+        color: glassBg,
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+          onTap: onTap,
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+              border: Border.all(color: hairline),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: iconColor),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: textColor,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -883,7 +1320,7 @@ class _MapOverlayIconButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: (isDark ? const Color(0xFF15181E) : Colors.white)
+        color: (isDark ? const Color(0xFF111216) : Colors.white)
             .withValues(alpha: 0.94),
         borderRadius: BorderRadius.circular(AppTheme.radiusControl),
         child: InkWell(

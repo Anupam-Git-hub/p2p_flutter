@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -405,6 +406,14 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
                       ),
                     ),
                     actions: [
+                      if (c.inCall && c.activeTabIndex != 2)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: _CallReturnPill(
+                            startedAt: c.callStartedAt,
+                            onTap: () => c.setTab(2),
+                          ),
+                        ),
                       // Compact Peers Trigger (40px+ tap area)
                       Padding(
                         padding: const EdgeInsets.only(right: 2),
@@ -894,19 +903,42 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
                       ),
                       label: 'Chat',
                     ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.videocam_outlined, size: 22),
-                      selectedIcon: Icon(Icons.videocam, size: 22),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: c.inCall && c.activeTabIndex != 2,
+                        smallSize: 8,
+                        backgroundColor: AppTheme.accent,
+                        child: const Icon(Icons.videocam_outlined, size: 22),
+                      ),
+                      selectedIcon: const Icon(Icons.videocam, size: 22),
                       label: 'Call',
                     ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.map_outlined, size: 21),
-                      selectedIcon: Icon(Icons.map, size: 21),
+                    NavigationDestination(
+                      icon: Badge.count(
+                        count: c.locationPins.length +
+                            (c.meetupPin != null ? 1 : 0),
+                        isLabelVisible: (c.locationPins.isNotEmpty ||
+                                c.meetupPin != null) &&
+                            c.activeTabIndex != 3,
+                        backgroundColor: AppTheme.accent,
+                        child: const Icon(Icons.map_outlined, size: 21),
+                      ),
+                      selectedIcon: const Icon(Icons.map, size: 21),
                       label: 'Map',
                     ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.grid_3x3_outlined, size: 21),
-                      selectedIcon: Icon(Icons.grid_3x3, size: 21),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: c.activeTabIndex != 4 &&
+                            (c.incomingTttInvite != null ||
+                                (c.ttt.mode == TttMode.peer &&
+                                    c.ttt.opponentId != null)),
+                        smallSize: 8,
+                        backgroundColor: c.incomingTttInvite != null
+                            ? AppTheme.info
+                            : AppTheme.accent,
+                        child: const Icon(Icons.grid_3x3_outlined, size: 21),
+                      ),
+                      selectedIcon: const Icon(Icons.grid_3x3, size: 21),
                       label: 'Game',
                     ),
                   ],
@@ -1059,6 +1091,97 @@ class _ShareRoomSheetState extends State<_ShareRoomSheet> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CallReturnPill extends StatefulWidget {
+  final DateTime? startedAt;
+  final VoidCallback onTap;
+
+  const _CallReturnPill({
+    required this.startedAt,
+    required this.onTap,
+  });
+
+  @override
+  State<_CallReturnPill> createState() => _CallReturnPillState();
+}
+
+class _CallReturnPillState extends State<_CallReturnPill> {
+  Timer? _timer;
+  Duration _elapsed = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CallReturnPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.startedAt != widget.startedAt) _sync();
+  }
+
+  void _sync() {
+    _timer?.cancel();
+    final s = widget.startedAt;
+    _elapsed = s == null ? Duration.zero : DateTime.now().difference(s);
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final start = widget.startedAt;
+      setState(() {
+        _elapsed =
+            start == null ? Duration.zero : DateTime.now().difference(start);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mins = _elapsed.inMinutes.toString().padLeft(2, '0');
+    final secs = _elapsed.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return Material(
+      color: const Color(0xFF059669),
+      borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+        onTap: widget.onTap,
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Return · $mins:$secs',
+                style: AppTheme.monoStyle(
+                  context,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

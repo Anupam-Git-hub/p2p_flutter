@@ -2012,7 +2012,10 @@ class AppController extends ChangeNotifier {
 
   void makeTttMove(int index) {
     if (ttt.winner != null || ttt.board[index] != null) return;
-    if (ttt.mode == TttMode.peer && ttt.turn != ttt.myMark) return;
+    if (ttt.mode == TttMode.peer &&
+        (ttt.opponentId == null || ttt.turn != ttt.myMark)) {
+      return;
+    }
     if (ttt.mode == TttMode.bot && ttt.turn != 'X') return;
 
     final moveMark = ttt.turn;
@@ -2048,6 +2051,23 @@ class AppController extends ChangeNotifier {
       seq: 0,
       rematchMe: false,
       rematchPeer: false,
+    );
+    notifyListeners();
+  }
+
+  void resetTttScores() {
+    ttt = ttt.copyWith(
+      board: List<String?>.filled(9, null),
+      xMoves: const [],
+      oMoves: const [],
+      turn: 'X',
+      clearWinner: true,
+      winningLine: const [],
+      xScore: 0,
+      oScore: 0,
+      draws: 0,
+      round: 1,
+      seq: 0,
     );
     notifyListeners();
   }
