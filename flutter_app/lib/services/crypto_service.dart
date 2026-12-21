@@ -235,4 +235,61 @@ class CryptoService {
     }
     return base64Decode(normalized);
   }
+
+  static const List<String> _sasWords = [
+    'amber', 'anchor', 'apple', 'atlas', 'aurora', 'beacon', 'birch', 'breeze',
+    'bridge', 'canyon', 'cedar', 'cinder', 'cloud', 'clover', 'cobalt', 'comet',
+    'copper', 'coral', 'crater', 'crest', 'crimson', 'crystal', 'cypress', 'dawn',
+    'delta', 'drift', 'dune', 'echo', 'ember', 'emerald', 'falcon', 'fern',
+    'fjord', 'flint', 'forest', 'frost', 'galaxy', 'glacier', 'granite', 'grove',
+    'harbor', 'haven', 'hazel', 'horizon', 'indigo', 'island', 'ivory', 'jade',
+    'jasper', 'kestrel', 'lagoon', 'lantern', 'larch', 'laurel', 'linen', 'lotus',
+    'lunar', 'maple', 'marble', 'meadow', 'mesa', 'mist', 'monarch', 'moss',
+  ];
+
+  /// Computes a deterministic 4-word + 6-digit SAS safety fingerprint
+  /// between two peers in the room (order-independent across peers).
+  static ({String words, String digits}) computeSafetyFingerprint({
+    required String room,
+    required String passphrase,
+    required String localPeerId,
+    required String remotePeerId,
+  }) {
+    final cleanRoom = sanitizeRoomName(room);
+    final ids = [localPeerId.trim(), remotePeerId.trim()]..sort();
+    final seed = utf8.encode(
+      'p2p-sas-v1:$cleanRoom:${passphrase.trim()}:${ids[0]}:${ids[1]}',
+    );
+    final digest = std_crypto.sha256.convert(seed).bytes;
+    final words = [
+      _sasWords[digest[0] % _sasWords.length],
+      _sasWords[digest[1] % _sasWords.length],
+      _sasWords[digest[2] % _sasWords.length],
+      _sasWords[digest[3] % _sasWords.length],
+    ].join(' · ');
+    final numVal =
+        ((digest[4] << 16) | (digest[5] << 8) | digest[6]) % 1000000;
+    final digits = numVal.toString().padLeft(6, '0');
+    return (words: words, digits: digits);
+  }
+
+  /// Room-level deterministic safety fingerprint derived from room name + passphrase.
+  static ({String words, String digits}) computeRoomSafetyCode({
+    required String room,
+    required String passphrase,
+  }) {
+    final cleanRoom = sanitizeRoomName(room);
+    final seed = utf8.encode('p2p-room-sas-v1:$cleanRoom:${passphrase.trim()}');
+    final digest = std_crypto.sha256.convert(seed).bytes;
+    final words = [
+      _sasWords[digest[0] % _sasWords.length],
+      _sasWords[digest[1] % _sasWords.length],
+      _sasWords[digest[2] % _sasWords.length],
+      _sasWords[digest[3] % _sasWords.length],
+    ].join(' · ');
+    final numVal =
+        ((digest[4] << 16) | (digest[5] << 8) | digest[6]) % 1000000;
+    final digits = numVal.toString().padLeft(6, '0');
+    return (words: words, digits: digits);
+  }
 }

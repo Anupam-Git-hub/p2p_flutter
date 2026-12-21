@@ -135,11 +135,18 @@ class _ConnectedPeersSheet extends StatelessWidget {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(99),
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.radiusControl),
+                          border: Border.all(
+                            color: (connectedCount > 0
+                                    ? AppTheme.accent
+                                    : Theme.of(ctx).dividerColor)
+                                .withValues(alpha: 0.45),
+                          ),
                           color: (connectedCount > 0
                                   ? AppTheme.accent
                                   : Theme.of(ctx).colorScheme.onSurface)
-                              .withValues(alpha: 0.12),
+                              .withValues(alpha: 0.10),
                         ),
                         child: Text(
                           '$connectedCount/${peers.length} linked',
@@ -148,7 +155,7 @@ class _ConnectedPeersSheet extends StatelessWidget {
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                             color: connectedCount > 0
-                                ? AppTheme.accent
+                                ? AppTheme.accentText(isDark)
                                 : mutedColor,
                           ),
                         ),
@@ -167,7 +174,117 @@ class _ConnectedPeersSheet extends StatelessWidget {
                     'Active mode: ${controller.signalingMode.title}',
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
+                  Builder(
+                    builder: (_) {
+                      final roomSas = controller.roomSafetyCode();
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(16),
+                          color: Theme.of(ctx).cardTheme.color,
+                          border:
+                              Border.all(color: Theme.of(ctx).dividerColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            InkWell(
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(16),
+                              ),
+                              onTap: () {
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text:
+                                        '${roomSas.digits} (${roomSas.words})',
+                                  ),
+                                );
+                                controller.showToast('Copied safety code.');
+                              },
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.verified_user_outlined,
+                                      size: 19,
+                                      color: AppTheme.accentText(isDark),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const Text(
+                                            'Room safety code (SAS)',
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${roomSas.digits} · ${roomSas.words}',
+                                            style: AppTheme.monoStyle(
+                                              ctx,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color:
+                                                  AppTheme.accentText(isDark),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Icon(
+                                      Icons.copy_rounded,
+                                      size: 16,
+                                      color: mutedColor,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Divider(
+                              height: 1,
+                              color: Theme.of(ctx).dividerColor,
+                            ),
+                            SwitchListTile.adaptive(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 2,
+                              ),
+                              secondary: Icon(
+                                Icons.auto_delete_outlined,
+                                size: 19,
+                                color: controller.ephemeralMode
+                                    ? AppTheme.accentText(isDark)
+                                    : mutedColor,
+                              ),
+                              title: const Text(
+                                'Ephemeral disappearing mode',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'Auto-clear chat, clipboard, pins & unsaved cache on leave',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                              value: controller.ephemeralMode,
+                              onChanged: (_) =>
+                                  controller.toggleEphemeralMode(),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                   if (peers.isEmpty)
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -406,6 +523,76 @@ class _ConnectedPeersSheet extends StatelessWidget {
                                   color: mutedColor,
                                 ),
                               ],
+                            ),
+                            const SizedBox(height: 8),
+                            Builder(
+                              builder: (_) {
+                                final peerSas =
+                                    controller.safetyCodeForPeer(p.id);
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(
+                                    AppTheme.radiusControl,
+                                  ),
+                                  onTap: () {
+                                    Clipboard.setData(
+                                      ClipboardData(
+                                        text:
+                                            '${p.name} SAS: ${peerSas.digits} · ${peerSas.words}',
+                                      ),
+                                    );
+                                    controller.showToast(
+                                      'Copied ${p.name} safety code.',
+                                    );
+                                  },
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTheme.radiusControl,
+                                      ),
+                                      color: AppTheme.accent
+                                          .withValues(alpha: 0.08),
+                                      border: Border.all(
+                                        color: AppTheme.accent
+                                            .withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.verified_user_outlined,
+                                          size: 14,
+                                          color: AppTheme.accentText(isDark),
+                                        ),
+                                        const SizedBox(width: 7),
+                                        Expanded(
+                                          child: Text(
+                                            'SAS ${peerSas.digits} · ${peerSas.words}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTheme.monoStyle(
+                                              ctx,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color:
+                                                  AppTheme.accentText(isDark),
+                                            ),
+                                          ),
+                                        ),
+                                        Icon(
+                                          Icons.copy_rounded,
+                                          size: 13,
+                                          color: mutedColor,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                             const SizedBox(height: 10),
                             Row(

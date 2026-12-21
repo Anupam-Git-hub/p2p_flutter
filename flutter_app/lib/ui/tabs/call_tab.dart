@@ -19,7 +19,7 @@ class _CallTabState extends State<CallTab> {
   final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
   final Map<String, RTCVideoRenderer> _remoteRenderers = {};
 
-  bool _speakerOn = true;
+  bool _showStats = false;
   bool _mirrorLocal = true;
   bool _spotlightMode = true;
   bool _defaultFitAll = false;
@@ -290,11 +290,14 @@ class _CallTabState extends State<CallTab> {
     required bool screenSharing,
     String? badgeText,
     bool isCompact = false,
+    bool isPipWindow = false,
     bool highlighted = false,
     VoidCallback? onTap,
     VoidCallback? onDoubleTap,
   }) {
-    final radius = BorderRadius.circular(AppTheme.radiusCard);
+    final radius = isPipWindow
+        ? BorderRadius.zero
+        : BorderRadius.circular(AppTheme.radiusCard);
     final isLocal = id == _localTileId;
 
     return GestureDetector(
@@ -303,13 +306,16 @@ class _CallTabState extends State<CallTab> {
       child: Container(
         decoration: BoxDecoration(
           borderRadius: radius,
-          color: const Color(0xFF0E1015),
-          border: Border.all(
-            color: highlighted
-                ? AppTheme.accent
-                : Colors.white.withValues(alpha: isCompact ? 0.28 : 0.12),
-            width: highlighted ? 2.0 : 1.0,
-          ),
+          color: const Color(0xFF0A0C10),
+          border: isPipWindow
+              ? null
+              : Border.all(
+                  color: highlighted
+                      ? AppTheme.accent
+                      : Colors.white
+                          .withValues(alpha: isCompact ? 0.28 : 0.12),
+                  width: highlighted ? 2.0 : 1.0,
+                ),
         ),
         child: ClipRRect(
           borderRadius: radius,
@@ -395,8 +401,8 @@ class _CallTabState extends State<CallTab> {
                   ),
                 ),
 
-              // Lightweight top-right route/screen pill + Fit/Fill & Zoom controls
-              if (!isCompact)
+              // Lightweight top-right route/screen tag + Fit/Fill & Zoom controls
+              if (!isCompact && !isPipWindow)
                 Positioned(
                   right: 10,
                   top: 10,
@@ -472,19 +478,19 @@ class _CallTabState extends State<CallTab> {
                   ),
                 ),
 
-              // Bottom-left name & mute pill
+              // Bottom-left name & mute chip
               Positioned(
-                left: 8,
-                bottom: 8,
-                right: 8,
+                left: isPipWindow ? 6 : 8,
+                bottom: isPipWindow ? 6 : 8,
+                right: isPipWindow ? 6 : 8,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Flexible(
                       child: Container(
                         padding: EdgeInsets.symmetric(
-                          horizontal: isCompact ? 7 : 9,
-                          vertical: isCompact ? 3 : 4,
+                          horizontal: (isCompact || isPipWindow) ? 7 : 9,
+                          vertical: (isCompact || isPipWindow) ? 3 : 4,
                         ),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.62),
@@ -512,7 +518,9 @@ class _CallTabState extends State<CallTab> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: Colors.white,
-                                  fontSize: isCompact ? 10.5 : 12,
+                                  fontSize: (isCompact || isPipWindow)
+                                      ? 10.5
+                                      : 12,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -525,7 +533,7 @@ class _CallTabState extends State<CallTab> {
                 ),
               ),
 
-              if (isCompact)
+              if (isCompact && !isPipWindow)
                 Positioned(
                   right: 6,
                   top: 6,
@@ -582,6 +590,233 @@ class _CallTabState extends State<CallTab> {
     );
   }
 
+  IconData _audioRouteIcon(AudioOutputRoute route) => switch (route) {
+        AudioOutputRoute.speaker => Icons.volume_up_rounded,
+        AudioOutputRoute.earpiece => Icons.hearing_rounded,
+        AudioOutputRoute.bluetooth => Icons.bluetooth_audio_rounded,
+      };
+
+  Future<void> _showAudioOutputSheet(
+    BuildContext context,
+    AppController c,
+  ) async {
+    await c.refreshAudioOutputs();
+    if (!context.mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => ListenableBuilder(
+        listenable: c,
+        builder: (_, __) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final earpieceTitle = c.wiredHeadsetAvailable
+              ? 'Wired Headset / Earpiece'
+              : 'Phone Earpiece';
+          final btSub = c.bluetoothAvailable
+              ? (c.bluetoothDeviceName != null &&
+                      c.bluetoothDeviceName!.isNotEmpty
+                  ? c.bluetoothDeviceName!
+                  : 'Connected headset')
+              : 'No Bluetooth headset detected';
+
+          Widget routeTile({
+            required AudioOutputRoute route,
+            required IconData icon,
+            required String title,
+            required String subtitle,
+            bool enabled = true,
+          }) {
+            final selected = c.audioOutputRoute == route;
+            return ListTile(
+              enabled: enabled,
+              leading: Icon(
+                icon,
+                color: selected ? AppTheme.accentText(isDark) : null,
+              ),
+              title: Text(
+                title,
+                style: TextStyle(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+              subtitle: Text(subtitle, style: const TextStyle(fontSize: 12)),
+              trailing: selected
+                  ? Icon(Icons.check_rounded, color: AppTheme.accentText(isDark))
+                  : null,
+              onTap: !enabled
+                  ? null
+                  : () async {
+                      await c.setAudioOutput(route);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+            );
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).dividerColor,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      'Audio Output',
+                      style: AppTheme.headingStyle(ctx, fontSize: 17),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  routeTile(
+                    route: AudioOutputRoute.speaker,
+                    icon: Icons.volume_up_rounded,
+                    title: 'Speakerphone',
+                    subtitle: 'Loudspeaker output',
+                  ),
+                  routeTile(
+                    route: AudioOutputRoute.earpiece,
+                    icon: Icons.hearing_rounded,
+                    title: earpieceTitle,
+                    subtitle: c.wiredHeadsetAvailable
+                        ? 'Route audio to plugged headset'
+                        : 'Private hold-to-ear speaker',
+                  ),
+                  routeTile(
+                    route: AudioOutputRoute.bluetooth,
+                    icon: Icons.bluetooth_audio_rounded,
+                    title: 'Bluetooth Headset',
+                    subtitle: btSub,
+                    enabled: c.bluetoothAvailable,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPipStage(
+    AppController c,
+    bool activeLocalVideo,
+    String myInitials,
+  ) {
+    Widget buildRemote(String pid) {
+      final peer = c.peers[pid];
+      return _buildVideoTile(
+        id: pid,
+        label: peer?.name ?? 'Peer',
+        initials: peer?.initials ?? '?',
+        renderer: _remoteRenderers[pid],
+        showVideo: _peerHasVideo(pid),
+        mirror: false,
+        micMuted: peer?.micMuted ?? false,
+        screenSharing: peer?.screenSharing ?? false,
+        isPipWindow: true,
+      );
+    }
+
+    final remoteIds = _tileOrder;
+    if (remoteIds.isEmpty) {
+      if (c.peers.isNotEmpty) {
+        final peer = c.peers.values.first;
+        return ColoredBox(
+          color: const Color(0xFF0A0C10),
+          child: SizedBox.expand(
+            child: _buildVideoTile(
+              id: peer.id,
+              label: peer.name,
+              initials: peer.initials,
+              renderer: null,
+              showVideo: false,
+              mirror: false,
+              micMuted: peer.micMuted,
+              screenSharing: peer.screenSharing,
+              isPipWindow: true,
+            ),
+          ),
+        );
+      }
+      return ColoredBox(
+        color: const Color(0xFF0A0C10),
+        child: SizedBox.expand(
+          child: _buildVideoTile(
+            id: _localTileId,
+            label: 'You',
+            initials: myInitials,
+            renderer: _localInitialized ? _localRenderer : null,
+            showVideo: activeLocalVideo,
+            mirror: _mirrorLocal,
+            micMuted: c.webrtc.micMuted,
+            screenSharing: c.webrtc.isScreenSharing,
+            isPipWindow: true,
+          ),
+        ),
+      );
+    }
+
+    if (remoteIds.length == 1) {
+      return ColoredBox(
+        color: const Color(0xFF0A0C10),
+        child: SizedBox.expand(child: buildRemote(remoteIds.first)),
+      );
+    }
+
+    if (remoteIds.length == 2) {
+      return ColoredBox(
+        color: const Color(0xFF0A0C10),
+        child: Row(
+          children: [
+            Expanded(child: buildRemote(remoteIds[0])),
+            const SizedBox(width: 2),
+            Expanded(child: buildRemote(remoteIds[1])),
+          ],
+        ),
+      );
+    }
+
+    final capped = remoteIds.take(4).toList();
+    return ColoredBox(
+      color: const Color(0xFF0A0C10),
+      child: Column(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(child: buildRemote(capped[0])),
+                const SizedBox(width: 2),
+                Expanded(child: buildRemote(capped[1])),
+              ],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(child: buildRemote(capped[2])),
+                if (capped.length > 3) ...[
+                  const SizedBox(width: 2),
+                  Expanded(child: buildRemote(capped[3])),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -591,15 +826,31 @@ class _CallTabState extends State<CallTab> {
     }
     _tileOrder.removeWhere((pid) => !_remoteRenderers.containsKey(pid));
 
+    final activeLocalVideo = _hasActiveLocalVideo();
+    final myInitials = c.displayName.trim().isEmpty
+        ? 'Y'
+        : c.displayName.trim().substring(0, 1).toUpperCase();
+
+    if (c.isInPipMode) {
+      return _buildPipStage(c, activeLocalVideo, myInitials);
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairline = Theme.of(context).dividerColor;
+
     if (!c.inCall) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(22),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: GlassSurface(
-              borderRadius: BorderRadius.circular(AppTheme.radiusModal),
+            child: Container(
               padding: const EdgeInsets.all(26),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(AppTheme.radiusModal),
+                border: Border.all(color: hairline),
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -607,13 +858,16 @@ class _CallTabState extends State<CallTab> {
                     width: 60,
                     height: 60,
                     decoration: BoxDecoration(
-                      color: AppTheme.accent.withValues(alpha: 0.14),
+                      color: AppTheme.accent.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                      border: Border.all(
+                        color: AppTheme.accent.withValues(alpha: 0.28),
+                      ),
                     ),
                     child: Icon(
                       Icons.videocam_outlined,
                       size: 30,
-                      color: AppTheme.accent,
+                      color: AppTheme.accentText(isDark),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -663,23 +917,23 @@ class _CallTabState extends State<CallTab> {
       );
     }
 
-    final activeLocalVideo = _hasActiveLocalVideo();
-    final myInitials = c.displayName.trim().isEmpty
-        ? 'Y'
-        : c.displayName.trim().substring(0, 1).toUpperCase();
     final hasRemote = _tileOrder.isNotEmpty;
     final pipSize = _pipDimensions();
+    final stats = c.latestCallStats;
 
     return Column(
       children: [
-        // Top Call Bar (isolated inside RepaintBoundary so drag never repaints blur!)
+        // Compact 1px Hairline Top Call Bar
         RepaintBoundary(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-            child: GlassSurface(
-              blur: 12,
-              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+            child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                border: Border.all(color: hairline),
+              ),
               child: Row(
                 children: [
                   Container(
@@ -725,6 +979,7 @@ class _CallTabState extends State<CallTab> {
                   ),
                   const Spacer(),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: () {
                       setState(() {
                         _defaultFitAll = !_defaultFitAll;
@@ -735,7 +990,7 @@ class _CallTabState extends State<CallTab> {
                       _defaultFitAll
                           ? Icons.fit_screen_rounded
                           : Icons.aspect_ratio_rounded,
-                      size: 19,
+                      size: 18,
                       color: _defaultFitAll ? AppTheme.accent : null,
                     ),
                     tooltip: _defaultFitAll
@@ -743,31 +998,44 @@ class _CallTabState extends State<CallTab> {
                         : 'Auto fit (full screen shares)',
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: () =>
                         setState(() => _spotlightMode = !_spotlightMode),
                     icon: Icon(
                       _spotlightMode
                           ? Icons.grid_view_rounded
                           : Icons.picture_in_picture_rounded,
-                      size: 19,
+                      size: 18,
                     ),
                     tooltip: _spotlightMode ? 'Grid layout' : 'Spotlight layout',
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: () =>
                         setState(() => _mirrorLocal = !_mirrorLocal),
                     icon: Icon(
                       Icons.flip_rounded,
-                      size: 19,
+                      size: 18,
                       color: _mirrorLocal ? AppTheme.accent : null,
                     ),
                     tooltip: 'Mirror self view',
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => setState(() => _showStats = !_showStats),
+                    icon: Icon(
+                      Icons.insights_rounded,
+                      size: 18,
+                      color: _showStats ? AppTheme.accent : null,
+                    ),
+                    tooltip: 'Call quality stats',
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
                     onPressed: c.enterAndroidPip,
                     icon: const Icon(
                       Icons.picture_in_picture_alt_rounded,
-                      size: 19,
+                      size: 18,
                     ),
                     tooltip: 'Android PiP',
                   ),
@@ -776,6 +1044,73 @@ class _CallTabState extends State<CallTab> {
             ),
           ),
         ),
+
+        if (_showStats)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                border: Border.all(color: hairline),
+              ),
+              child: stats == null
+                  ? Text(
+                      'Sampling WebRTC call quality metrics…',
+                      style: AppTheme.monoStyle(context, fontSize: 11),
+                    )
+                  : Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          '↑ ${stats.outKbps.round()} kbps',
+                          style: AppTheme.monoStyle(context,
+                              fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          '↓ ${stats.inKbps.round()} kbps',
+                          style: AppTheme.monoStyle(context,
+                              fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          'RTT ${stats.rttMs} ms',
+                          style: AppTheme.monoStyle(
+                            context,
+                            fontSize: 11,
+                            color: stats.rttMs > 180 ? AppTheme.danger : null,
+                          ),
+                        ),
+                        Text(
+                          'Loss ${stats.packetLossPct.toStringAsFixed(1)}%',
+                          style: AppTheme.monoStyle(
+                            context,
+                            fontSize: 11,
+                            color: stats.packetLossPct > 3.0
+                                ? AppTheme.danger
+                                : null,
+                          ),
+                        ),
+                        if (stats.resolution.isNotEmpty)
+                          Text(
+                            stats.resolution,
+                            style: AppTheme.monoStyle(context, fontSize: 11),
+                          ),
+                        if (stats.routeLabel.isNotEmpty)
+                          Text(
+                            stats.routeLabel,
+                            style: AppTheme.monoStyle(
+                              context,
+                              fontSize: 11,
+                              color: AppTheme.accentText(isDark),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+          ),
 
         // Interactive Movable Video Stage
         Expanded(
@@ -1069,17 +1404,20 @@ class _CallTabState extends State<CallTab> {
           ),
         ),
 
-        // Floating Glassy Call Controls Dock (isolated in RepaintBoundary)
+        // Compact 1px Hairline Call Controls Dock
         RepaintBoundary(
           child: SafeArea(
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-              child: GlassSurface(
-                blur: 12,
-                borderRadius: BorderRadius.circular(AppTheme.radiusModal),
+              child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).cardTheme.color,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusModal),
+                  border: Border.all(color: hairline),
+                ),
                 child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -1109,17 +1447,9 @@ class _CallTabState extends State<CallTab> {
                       tooltip: 'Switch camera',
                     ),
                     IconButton.filledTonal(
-                      onPressed: () async {
-                        _speakerOn = !_speakerOn;
-                        try {
-                          await Helper.setSpeakerphoneOn(_speakerOn);
-                        } catch (_) {}
-                        if (mounted) setState(() {});
-                      },
-                      icon: Icon(_speakerOn
-                          ? Icons.volume_up_rounded
-                          : Icons.hearing_rounded),
-                      tooltip: _speakerOn ? 'Speaker on' : 'Earpiece',
+                      onPressed: () => _showAudioOutputSheet(context, c),
+                      icon: Icon(_audioRouteIcon(c.audioOutputRoute)),
+                      tooltip: 'Audio output: ${c.audioOutputRoute.label}',
                     ),
                     IconButton.filledTonal(
                       style: c.webrtc.isScreenSharing

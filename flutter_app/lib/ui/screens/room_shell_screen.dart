@@ -21,14 +21,53 @@ enum _RoomMenuAction {
   connection,
   peers,
   qrPair,
+  safetyCode,
+  ephemeralMode,
   appearance,
   toggleTheme,
   leave,
 }
 
-class RoomShellScreen extends StatelessWidget {
+class RoomShellScreen extends StatefulWidget {
   final AppController controller;
   const RoomShellScreen({super.key, required this.controller});
+
+  @override
+  State<RoomShellScreen> createState() => _RoomShellScreenState();
+}
+
+class _RoomShellScreenState extends State<RoomShellScreen> {
+  AppController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _bindPipCallback();
+  }
+
+  @override
+  void didUpdateWidget(covariant RoomShellScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.onEnterPipCloseOverlays = null;
+      _bindPipCallback();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.controller.onEnterPipCloseOverlays != null) {
+      widget.controller.onEnterPipCloseOverlays = null;
+    }
+    super.dispose();
+  }
+
+  void _bindPipCallback() {
+    widget.controller.onEnterPipCloseOverlays = () {
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    };
+  }
 
   Future<void> _confirmLeave(BuildContext context) async {
     final c = controller;
@@ -40,6 +79,7 @@ class RoomShellScreen extends StatelessWidget {
       inCall: c.inCall,
       sharingLocation: c.sharingLocation,
       activeTransfers: c.activeTransferCount,
+      ephemeralMode: c.ephemeralMode,
     );
     if (confirmed) {
       await c.leaveRoom();
@@ -80,6 +120,145 @@ class RoomShellScreen extends StatelessWidget {
     );
   }
 
+  void _showSafetyCodeDialog(BuildContext context) {
+    final c = controller;
+    final roomSas = c.roomSafetyCode();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              Icons.verified_user_outlined,
+              size: 20,
+              color: AppTheme.accentText(isDark),
+            ),
+            const SizedBox(width: 8),
+            const Text('Safety Fingerprint'),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Compare this code with your peer over voice or face-to-face to confirm end-to-end encryption.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusControl),
+                  color: AppTheme.accent.withValues(alpha: 0.10),
+                  border: Border.all(
+                    color: AppTheme.accent.withValues(alpha: 0.30),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ROOM CODE',
+                      style: AppTheme.monoStyle(
+                        ctx,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.accentText(isDark),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      roomSas.digits,
+                      style: AppTheme.monoStyle(
+                        ctx,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    SelectableText(
+                      roomSas.words,
+                      style: AppTheme.monoStyle(
+                        ctx,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.accentText(isDark),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (c.peers.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'PEER-TO-PEER CODES',
+                  style: AppTheme.monoStyle(
+                    ctx,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ...c.peers.values.map((p) {
+                  final peerSas = c.safetyCodeForPeer(p.id);
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius:
+                          BorderRadius.circular(AppTheme.radiusControl),
+                      border: Border.all(color: Theme.of(ctx).dividerColor),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          p.name,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          '${peerSas.digits} · ${peerSas.words}',
+                          style: AppTheme.monoStyle(ctx, fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(
+                ClipboardData(text: '${roomSas.digits} (${roomSas.words})'),
+              );
+              c.showToast('Copied room safety code.');
+            },
+            child: const Text('Copy code'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
   String _shortConnectionLabel(AppController c) {
     switch (c.signalingMode) {
       case SignalingMode.cf:
@@ -98,6 +277,16 @@ class RoomShellScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    if (c.isInPipMode) {
+      return PopScope(
+        canPop: false,
+        child: Scaffold(
+          backgroundColor: const Color(0xFF0A0C10),
+          body: CallTab(controller: c),
+        ),
+      );
+    }
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hairline =
         isDark ? Colors.white.withValues(alpha: 0.08) : AppTheme.borderLight;
@@ -196,13 +385,19 @@ class RoomShellScreen extends StatelessWidget {
                             Text(
                               sigError
                                   ? 'Relay error · Tap for details'
-                                  : _shortConnectionLabel(c),
+                                  : (c.ephemeralMode
+                                      ? '${_shortConnectionLabel(c)} · Ephemeral'
+                                      : _shortConnectionLabel(c)),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
-                                color: sigError ? AppTheme.danger : muted,
+                                color: sigError
+                                    ? AppTheme.danger
+                                    : (c.ephemeralMode
+                                        ? AppTheme.accentText(isDark)
+                                        : muted),
                               ),
                             ),
                           ],
@@ -295,6 +490,12 @@ class RoomShellScreen extends StatelessWidget {
                             case _RoomMenuAction.qrPair:
                               _openQrPairing(context);
                               break;
+                            case _RoomMenuAction.safetyCode:
+                              _showSafetyCodeDialog(context);
+                              break;
+                            case _RoomMenuAction.ephemeralMode:
+                              c.toggleEphemeralMode();
+                              break;
                             case _RoomMenuAction.appearance:
                               showAppearanceSheet(context, c);
                               break;
@@ -340,6 +541,50 @@ class RoomShellScreen extends StatelessWidget {
                                 Icon(Icons.qr_code_2_rounded, size: 18),
                                 SizedBox(width: 10),
                                 Text('Manual QR pair'),
+                              ],
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: _RoomMenuAction.safetyCode,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.verified_user_outlined,
+                                  size: 18,
+                                  color: AppTheme.accentText(isDark),
+                                ),
+                                const SizedBox(width: 10),
+                                const Text('Safety fingerprint'),
+                              ],
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: _RoomMenuAction.ephemeralMode,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.auto_delete_outlined,
+                                  size: 18,
+                                  color: c.ephemeralMode
+                                      ? AppTheme.accentText(isDark)
+                                      : null,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    c.ephemeralMode
+                                        ? 'Ephemeral mode: ON'
+                                        : 'Ephemeral mode: OFF',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (c.ephemeralMode)
+                                  Icon(
+                                    Icons.check_rounded,
+                                    size: 17,
+                                    color: AppTheme.accentText(isDark),
+                                  ),
                               ],
                             ),
                           ),
@@ -618,28 +863,48 @@ class RoomShellScreen extends StatelessWidget {
                   labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
                   selectedIndex: c.activeTabIndex,
                   onDestinationSelected: c.setTab,
-                  destinations: const [
+                  destinations: [
                     NavigationDestination(
-                      icon: Icon(Icons.folder_shared_outlined, size: 21),
-                      selectedIcon: Icon(Icons.folder_shared, size: 21),
+                      icon: Badge.count(
+                        count: c.pendingFileOfferCount,
+                        isLabelVisible: c.pendingFileOfferCount > 0,
+                        child: const Icon(Icons.folder_shared_outlined,
+                            size: 21),
+                      ),
+                      selectedIcon: Badge.count(
+                        count: c.pendingFileOfferCount,
+                        isLabelVisible: c.pendingFileOfferCount > 0,
+                        child: const Icon(Icons.folder_shared, size: 21),
+                      ),
                       label: 'Files',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.chat_bubble_outline, size: 20),
-                      selectedIcon: Icon(Icons.chat_bubble, size: 20),
+                      icon: Badge.count(
+                        count: c.unreadChatCount,
+                        isLabelVisible:
+                            c.unreadChatCount > 0 && c.activeTabIndex != 1,
+                        child:
+                            const Icon(Icons.chat_bubble_outline, size: 20),
+                      ),
+                      selectedIcon: Badge.count(
+                        count: c.unreadChatCount,
+                        isLabelVisible:
+                            c.unreadChatCount > 0 && c.activeTabIndex != 1,
+                        child: const Icon(Icons.chat_bubble, size: 20),
+                      ),
                       label: 'Chat',
                     ),
-                    NavigationDestination(
+                    const NavigationDestination(
                       icon: Icon(Icons.videocam_outlined, size: 22),
                       selectedIcon: Icon(Icons.videocam, size: 22),
                       label: 'Call',
                     ),
-                    NavigationDestination(
+                    const NavigationDestination(
                       icon: Icon(Icons.map_outlined, size: 21),
                       selectedIcon: Icon(Icons.map, size: 21),
                       label: 'Map',
                     ),
-                    NavigationDestination(
+                    const NavigationDestination(
                       icon: Icon(Icons.grid_3x3_outlined, size: 21),
                       selectedIcon: Icon(Icons.grid_3x3, size: 21),
                       label: 'Game',

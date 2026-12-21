@@ -16,185 +16,231 @@ class GameTab extends StatelessWidget {
     final outgoingInv = controller.outgoingTttInvite;
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairline = Theme.of(context).dividerColor;
+    final cardColor = Theme.of(context).cardTheme.color;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       children: [
         if (incomingInv != null)
-          Card(
-            color: const Color(0xFF3B82F6).withValues(alpha: 0.1),
+          Container(
             margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  const Icon(Icons.sports_esports, color: Color(0xFF3B82F6)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      '${incomingInv.peerName} invited you to ${incomingInv.variant == TttVariant.infinity ? 'Infinity' : 'Classic'} Tic-Tac-Toe.',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: controller.declineIncomingTttInvite,
-                    child: const Text('Decline'),
-                  ),
-                  FilledButton(
-                    onPressed: controller.acceptIncomingTttInvite,
-                    child: const Text('Accept'),
-                  ),
-                ],
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppTheme.info.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+              border: Border.all(
+                color: AppTheme.info.withValues(alpha: 0.35),
               ),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.sports_esports, color: AppTheme.info),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '${incomingInv.peerName} invited you to ${incomingInv.variant == TttVariant.infinity ? 'Infinity' : 'Classic'} Tic-Tac-Toe.',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                TextButton(
+                  onPressed: controller.declineIncomingTttInvite,
+                  child: const Text('Decline'),
+                ),
+                FilledButton(
+                  onPressed: controller.acceptIncomingTttInvite,
+                  child: const Text('Accept'),
+                ),
+              ],
             ),
           ),
 
         if (outgoingInv != null)
-          Card(
+          Container(
             margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+              border: Border.all(color: hairline),
+            ),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Waiting for ${outgoingInv.peerName} to accept…',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Waiting for ${outgoingInv.peerName} to accept…',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: controller.cancelOutgoingTttInvite,
-                    child: const Text('Cancel'),
-                  ),
-                ],
-              ),
+                ),
+                TextButton(
+                  onPressed: controller.cancelOutgoingTttInvite,
+                  child: const Text('Cancel'),
+                ),
+              ],
             ),
           ),
 
         if (g.mode == TttMode.peer && g.opponentName != null)
-          Card(
+          Container(
             margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'vs ${g.opponentName} · Round ${g.round} · You: ${g.myMark}',
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+              border: Border.all(color: AppTheme.accent.withValues(alpha: 0.4)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'vs ${g.opponentName} · Round ${g.round} · You: ${g.myMark}',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                  OutlinedButton(
-                    onPressed: () => controller.leavePeerTtt(),
-                    child: const Text('Leave'),
-                  ),
-                ],
-              ),
+                ),
+                OutlinedButton(
+                  onPressed: () => controller.leavePeerTtt(),
+                  child: const Text('Leave'),
+                ),
+              ],
             ),
           ),
 
         // Controls
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+            border: Border.all(color: hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'MODE & RULESET',
+                style: AppTheme.monoStyle(
+                  context,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _GamePill(
+                    label: 'vs Bot',
+                    selected: g.mode == TttMode.bot,
+                    isDark: isDark,
+                    onTap: () => controller.configureTtt(mode: TttMode.bot),
+                  ),
+                  _GamePill(
+                    label: 'Pass & Play',
+                    selected: g.mode == TttMode.local,
+                    isDark: isDark,
+                    onTap: () => controller.configureTtt(mode: TttMode.local),
+                  ),
+                  _GamePill(
+                    label: 'Classic',
+                    selected: g.variant == TttVariant.classic,
+                    isDark: isDark,
+                    onTap: g.mode == TttMode.peer
+                        ? null
+                        : () => controller.configureTtt(
+                              variant: TttVariant.classic,
+                            ),
+                  ),
+                  _GamePill(
+                    label: 'Infinity (Max 3)',
+                    selected: g.variant == TttVariant.infinity,
+                    isDark: isDark,
+                    onTap: g.mode == TttMode.peer
+                        ? null
+                        : () => controller.configureTtt(
+                              variant: TttVariant.infinity,
+                            ),
+                  ),
+                ],
+              ),
+              if (g.variant == TttVariant.infinity)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Infinity rule: Each player holds at most 3 marks; the dimmed mark vanishes next.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              if (g.mode == TttMode.bot) ...[
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
                     _GamePill(
-                      label: 'vs Bot',
-                      selected: g.mode == TttMode.bot,
+                      label: 'Easy',
+                      selected: g.difficulty == TttDifficulty.easy,
                       isDark: isDark,
-                      onTap: () => controller.configureTtt(mode: TttMode.bot),
+                      onTap: () => controller.configureTtt(
+                        difficulty: TttDifficulty.easy,
+                      ),
                     ),
                     _GamePill(
-                      label: 'Pass & Play',
-                      selected: g.mode == TttMode.local,
+                      label: 'Medium',
+                      selected: g.difficulty == TttDifficulty.medium,
                       isDark: isDark,
-                      onTap: () => controller.configureTtt(mode: TttMode.local),
+                      onTap: () => controller.configureTtt(
+                        difficulty: TttDifficulty.medium,
+                      ),
                     ),
                     _GamePill(
-                      label: 'Classic',
-                      selected: g.variant == TttVariant.classic,
+                      label: 'Hard',
+                      selected: g.difficulty == TttDifficulty.hard,
                       isDark: isDark,
-                      onTap: g.mode == TttMode.peer
-                          ? null
-                          : () => controller.configureTtt(
-                              variant: TttVariant.classic),
-                    ),
-                    _GamePill(
-                      label: 'Infinity (Max 3)',
-                      selected: g.variant == TttVariant.infinity,
-                      isDark: isDark,
-                      onTap: g.mode == TttMode.peer
-                          ? null
-                          : () => controller.configureTtt(
-                              variant: TttVariant.infinity),
+                      onTap: () => controller.configureTtt(
+                        difficulty: TttDifficulty.hard,
+                      ),
                     ),
                   ],
                 ),
-                if (g.variant == TttVariant.infinity)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      'Infinity rule: Each player holds at most 3 marks; the dimmed mark vanishes next.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                if (g.mode == TttMode.bot) ...[
-                  const SizedBox(height: 10),
-                  SegmentedButton<TttDifficulty>(
-                    segments: const [
-                      ButtonSegment(
-                          value: TttDifficulty.easy, label: Text('Easy')),
-                      ButtonSegment(
-                          value: TttDifficulty.medium, label: Text('Medium')),
-                      ButtonSegment(
-                          value: TttDifficulty.hard, label: Text('Hard')),
-                    ],
-                    selected: {g.difficulty},
-                    onSelectionChanged: (s) =>
-                        controller.configureTtt(difficulty: s.first),
-                  ),
-                ],
-                if (controller.peers.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: controller.peers.values
-                        .map((p) => _GamePill(
-                              label: 'Challenge ${p.name}',
-                              icon: Icons.sports_esports,
-                              selected: false,
-                              isDark: isDark,
-                              onTap: () => controller.challengePeerTtt(p.id),
-                            ))
-                        .toList(),
-                  ),
-                ],
               ],
-            ),
+              if (controller.peers.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Divider(height: 1, color: hairline),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: controller.peers.values
+                      .map((p) => _GamePill(
+                            label: 'Challenge ${p.name}',
+                            icon: Icons.sports_esports,
+                            selected: false,
+                            isDark: isDark,
+                            onTap: () => controller.challengePeerTtt(p.id),
+                          ))
+                      .toList(),
+                ),
+              ],
+            ],
           ),
         ),
         const SizedBox(height: 14),
 
         // Scoreboard & Turn status
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _ScoreChip(label: 'X', count: g.xScore),
-            _ScoreChip(label: 'Draws', count: g.draws),
-            _ScoreChip(label: 'O', count: g.oScore),
+            Expanded(child: _ScoreChip(label: 'X', count: g.xScore)),
+            const SizedBox(width: 8),
+            Expanded(child: _ScoreChip(label: 'Draws', count: g.draws)),
+            const SizedBox(width: 8),
+            Expanded(child: _ScoreChip(label: 'O', count: g.oScore)),
           ],
         ),
         const SizedBox(height: 12),
@@ -231,22 +277,23 @@ class GameTab extends StatelessWidget {
                   final isWin = g.winningLine.contains(idx);
                   final isFading = fading == idx;
                   return InkWell(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
                     onTap: () => controller.makeTttMove(idx),
                     child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusCard),
                         color: isWin
                             ? Theme.of(context)
                                 .colorScheme
                                 .primary
-                                .withValues(alpha: 0.24)
-                            : Theme.of(context).cardTheme.color,
+                                .withValues(alpha: 0.20)
+                            : cardColor,
                         border: Border.all(
-                          width: isWin ? 2 : 1,
+                          width: isWin ? 1.5 : 1,
                           color: isWin
                               ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context).dividerColor,
+                              : hairline,
                         ),
                       ),
                       child: Center(
@@ -312,14 +359,14 @@ class _ScoreChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppTheme.radiusControl),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
             '$label  ',
@@ -329,7 +376,7 @@ class _ScoreChip extends StatelessWidget {
             '$count',
             style: AppTheme.monoStyle(
               context,
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w700,
             ),
           ),

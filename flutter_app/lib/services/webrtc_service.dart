@@ -57,6 +57,8 @@ class _IncomingStreamState {
   final String thread;
   final int totalBytes;
   final bool inline;
+  final File partialFile;
+  final File manifestFile;
   final File targetFile;
   final IOSink sink;
   int receivedBytes = 0;
@@ -74,6 +76,8 @@ class _IncomingStreamState {
     required this.thread,
     required this.totalBytes,
     required this.inline,
+    required this.partialFile,
+    required this.manifestFile,
     required this.targetFile,
     required this.sink,
   });
@@ -127,6 +131,10 @@ class WebRtcService {
   final Map<String, _JsonChunkState> _incomingJsonChunks = {};
   final Map<String, Future<void>> _ensureInFlight = {};
   final Map<String, Future<void>> _signalQueues = {};
+
+  int _lastStatsOutBytes = 0;
+  int _lastStatsInBytes = 0;
+  DateTime? _lastStatsAt;
 
   Future<void> Function(String peerId, Map<String, dynamic> signal)? onSendSignal;
   void Function(String peerId, String state)? onPeerConnectionState;
@@ -345,6 +353,109 @@ class WebRtcService {
     } catch (_) {}
   }
 
+  Future<CallStatsSnapshot?> collectCallStats() async {
+    if (_sessions.isEmpty) return null;
+    int totalOutBytes = 0;
+    int totalInBytes = 0;
+    double? bestRttMs;
+    int totalLost = 0;
+    int totalRecvPackets = 0;
+    String resolution = '';
+    String routeLabel = '';
+
+    for (final session in _sessions.values.toList()) {
+      try {
+        final reports = await session.pc.getStats();
+        String? nominatedLocalId;
+        for (final r in reports) {
+          final v = r.values;
+          if (r.type == 'outbound-rtp') {
+            final b = (v['bytesSent'] as num?)?.toInt();
+            if (b != null) totalOutBytes += b;
+            if (v['kind'] == 'video' && resolution.isEmpty) {
+              final w = (v['frameWidth'] as num?)?.toInt();
+              final h = (v['frameHeight'] as num?)?.toInt();
+              if (w != null && h != null && w > 0 && h > 0) {
+                resolution = '${w}x$h';
+              }
+            }
+          } else if (r.type == 'inbound-rtp') {
+            final b = (v['bytesReceived'] as num?)?.toInt();
+            if (b != null) totalInBytes += b;
+            final lost = (v['packetsLost'] as num?)?.toInt() ?? 0;
+            final recv = (v['packetsReceived'] as num?)?.toInt() ?? 0;
+            if (lost > 0) totalLost += lost;
+            if (recv > 0) totalRecvPackets += recv;
+            if (v['kind'] == 'video' && resolution.isEmpty) {
+              final w = (v['frameWidth'] as num?)?.toInt();
+              final h = (v['frameHeight'] as num?)?.toInt();
+              if (w != null && h != null && w > 0 && h > 0) {
+                resolution = '${w}x$h';
+              }
+            }
+          } else if (r.type == 'candidate-pair') {
+            if (v['nominated'] == true || v['state'] == 'succeeded') {
+              final rttSec = (v['currentRoundTripTime'] as num?)?.toDouble();
+              if (rttSec != null && rttSec >= 0) {
+                final ms = rttSec * 1000.0;
+                if (bestRttMs == null || ms < bestRttMs) bestRttMs = ms;
+              }
+              nominatedLocalId ??= v['localCandidateId'] as String?;
+            }
+          } else if (r.type == 'remote-inbound-rtp') {
+            final rttSec = (v['roundTripTime'] as num?)?.toDouble();
+            if (rttSec != null && rttSec >= 0 && bestRttMs == null) {
+              bestRttMs = rttSec * 1000.0;
+            }
+          }
+        }
+        if (nominatedLocalId != null && routeLabel.isEmpty) {
+          for (final r in reports) {
+            if (r.id == nominatedLocalId && r.type == 'local-candidate') {
+              final cType = r.values['candidateType'] as String? ?? 'direct';
+              final addr =
+                  (r.values['address'] ?? r.values['ip']) as String? ?? '';
+              final fam = addr.contains(':') ? 'IPv6' : 'IPv4';
+              routeLabel = '$cType · $fam';
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final now = DateTime.now();
+    double outKbps = 0;
+    double inKbps = 0;
+    if (_lastStatsAt != null) {
+      final dt = now.difference(_lastStatsAt!).inMilliseconds / 1000.0;
+      if (dt > 0.2) {
+        if (totalOutBytes >= _lastStatsOutBytes) {
+          outKbps = ((totalOutBytes - _lastStatsOutBytes) * 8.0) / (dt * 1000.0);
+        }
+        if (totalInBytes >= _lastStatsInBytes) {
+          inKbps = ((totalInBytes - _lastStatsInBytes) * 8.0) / (dt * 1000.0);
+        }
+      }
+    }
+    _lastStatsOutBytes = totalOutBytes;
+    _lastStatsInBytes = totalInBytes;
+    _lastStatsAt = now;
+
+    final totalPkts = totalRecvPackets + totalLost;
+    final lossPct = totalPkts > 0 ? (totalLost * 100.0) / totalPkts : 0.0;
+
+    return CallStatsSnapshot(
+      outKbps: outKbps,
+      inKbps: inKbps,
+      rttMs: bestRttMs?.round() ?? 0,
+      packetLossPct: lossPct.clamp(0.0, 100.0),
+      resolution: resolution,
+      routeLabel: routeLabel,
+      updatedAt: now,
+    );
+  }
+
   void _sendDcCaps(String peerId) {
     sendChatJson(peerId, {
       'type': 'dc-caps',
@@ -352,6 +463,7 @@ class WebRtcService {
       'binFile': true,
       'binV': 2,
       'gzip': false,
+      'resume': true,
     });
   }
 
@@ -485,7 +597,9 @@ class WebRtcService {
       }
       final inc = _incomingByTransferKey.remove('$peerId:$tid');
       if (inc != null) {
-        _abortIncoming(inc, msg['reason'] as String? ?? 'Cancelled');
+        final reason = msg['reason'] as String? ?? 'Cancelled';
+        final preserve = !reason.toLowerCase().contains('cancel');
+        _abortIncoming(inc, reason, preservePartial: preserve);
       }
       return;
     }
@@ -1242,6 +1356,81 @@ class WebRtcService {
   // High-Speed Disk-to-Disk Binary 'file' DataChannel Streaming
   // =========================================================================
 
+  String _partialKeyFor(String peerId, String fileName, int totalBytes) {
+    final input = '$peerId|$fileName|$totalBytes';
+    int hash = 0x811c9dc5;
+    for (int i = 0; i < input.length; i++) {
+      hash ^= input.codeUnitAt(i);
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    final hex = hash.toRadixString(16).padLeft(8, '0');
+    final safeBase = fileName
+        .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_')
+        .replaceAll(RegExp(r'^\.+'), '');
+    final trimmed = safeBase.length > 48
+        ? safeBase.substring(safeBase.length - 48)
+        : (safeBase.isEmpty ? 'file' : safeBase);
+    return '${hex}_${totalBytes}_$trimmed';
+  }
+
+  Future<Directory> _partialCacheDir() async {
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory(p.join(tmp.path, 'p2p_partial_cache'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<({int bytes, String partialPath})?> getPartialResumeCandidate(
+    String peerId,
+    String fileName,
+    int totalBytes,
+  ) async {
+    if (totalBytes <= 0) return null;
+    try {
+      final dir = await _partialCacheDir();
+      final key = _partialKeyFor(peerId, fileName, totalBytes);
+      final partFile = File(p.join(dir.path, '$key.part'));
+      final metaFile = File(p.join(dir.path, '$key.json'));
+      if (!await partFile.exists() || !await metaFile.exists()) return null;
+      final meta = jsonDecode(await metaFile.readAsString());
+      if (meta is! Map<String, dynamic>) return null;
+      if ((meta['totalBytes'] as num?)?.toInt() != totalBytes ||
+          meta['fileName'] != fileName) {
+        return null;
+      }
+      final len = await partFile.length();
+      if (len > 0 && len < totalBytes) {
+        return (bytes: len, partialPath: partFile.path);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> deletePartialFor(
+    String peerId,
+    String fileName,
+    int totalBytes,
+  ) async {
+    try {
+      final dir = await _partialCacheDir();
+      final key = _partialKeyFor(peerId, fileName, totalBytes);
+      final partFile = File(p.join(dir.path, '$key.part'));
+      final metaFile = File(p.join(dir.path, '$key.json'));
+      if (await partFile.exists()) await partFile.delete();
+      if (await metaFile.exists()) await metaFile.delete();
+    } catch (_) {}
+  }
+
+  Future<void> clearPartialCache() async {
+    try {
+      final tmp = await getTemporaryDirectory();
+      final dir = Directory(p.join(tmp.path, 'p2p_partial_cache'));
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
+
   /// Prepares receiver stream slot & returns allocated `streamId`.
   Future<int> prepareIncomingFileStream({
     required String peerId,
@@ -1251,10 +1440,11 @@ class WebRtcService {
     required String thread,
     required int totalBytes,
     required bool inline,
+    int resumeFromOffset = 0,
   }) async {
     final streamId = _nextStreamId++;
-    final dir = await getApplicationDocumentsDirectory();
-    final saveDir = Directory(p.join(dir.path, 'P2PRoom_Received'));
+    final docsDir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory(p.join(docsDir.path, 'P2PRoom_Received'));
     if (!await saveDir.exists()) await saveDir.create(recursive: true);
 
     final rawSafe = fileName
@@ -1267,7 +1457,30 @@ class WebRtcService {
     final targetFile = File(
       p.join(saveDir.path, '${DateTime.now().millisecondsSinceEpoch}_$safeName'),
     );
-    final sink = targetFile.openWrite();
+
+    final partialDir = await _partialCacheDir();
+    final partKey = _partialKeyFor(peerId, fileName, totalBytes);
+    final partialFile = File(p.join(partialDir.path, '$partKey.part'));
+    final manifestFile = File(p.join(partialDir.path, '$partKey.json'));
+
+    int initialBytes = 0;
+    FileMode writeMode = FileMode.write;
+    if (resumeFromOffset > 0 &&
+        await partialFile.exists() &&
+        await partialFile.length() == resumeFromOffset &&
+        resumeFromOffset < totalBytes) {
+      initialBytes = resumeFromOffset;
+      writeMode = FileMode.append;
+    } else {
+      await manifestFile.writeAsString(jsonEncode({
+        'peerId': peerId,
+        'fileName': fileName,
+        'totalBytes': totalBytes,
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      }));
+    }
+
+    final sink = partialFile.openWrite(mode: writeMode);
 
     final state = _IncomingStreamState(
       transferId: transferId,
@@ -1278,9 +1491,13 @@ class WebRtcService {
       thread: thread,
       totalBytes: totalBytes,
       inline: inline,
+      partialFile: partialFile,
+      manifestFile: manifestFile,
       targetFile: targetFile,
       sink: sink,
-    );
+    )
+      ..receivedBytes = initialBytes
+      ..lastSpeedBytes = initialBytes;
 
     _incomingByStreamKey['$peerId:$streamId'] = state;
     _incomingByTransferKey['$peerId:$transferId'] = state;
@@ -1305,11 +1522,13 @@ class WebRtcService {
         final isComplete =
             state.totalBytes >= 0 && state.receivedBytes == state.totalBytes;
         if (!isComplete) {
-          try {
-            if (await state.targetFile.exists()) {
-              await state.targetFile.delete();
-            }
-          } catch (_) {}
+          final preserve = state.receivedBytes > 0 && state.receivedBytes < state.totalBytes;
+          if (!preserve) {
+            try {
+              if (await state.partialFile.exists()) await state.partialFile.delete();
+              if (await state.manifestFile.exists()) await state.manifestFile.delete();
+            } catch (_) {}
+          }
           final errMsg =
               'Incomplete file received (${state.receivedBytes}/${state.totalBytes} bytes)';
           sendChatJson(peerId, {
@@ -1329,11 +1548,25 @@ class WebRtcService {
             0,
             true,
             false,
-            null,
+            preserve ? state.partialFile.path : null,
             errMsg,
           );
           return;
         }
+
+        // Atomically finalize partial cache -> P2PRoom_Received & clean cache files
+        try {
+          await state.partialFile.rename(state.targetFile.path);
+        } catch (_) {
+          await state.partialFile.copy(state.targetFile.path);
+          try {
+            if (await state.partialFile.exists()) await state.partialFile.delete();
+          } catch (_) {}
+        }
+        try {
+          if (await state.manifestFile.exists()) await state.manifestFile.delete();
+        } catch (_) {}
+
         sendChatJson(peerId, {
           'type': 'file-done',
           'transferId': state.transferId,
@@ -1366,7 +1599,7 @@ class WebRtcService {
           'role': 'receiver',
           'reason': errMsg,
         });
-        await _abortIncoming(state, errMsg);
+        await _abortIncoming(state, errMsg, preservePartial: false);
         return;
       }
 
@@ -1380,6 +1613,13 @@ class WebRtcService {
       try {
         await state.sink.close();
       } catch (_) {}
+      final preserve = state.receivedBytes > 0 && state.receivedBytes < state.totalBytes;
+      if (!preserve) {
+        try {
+          if (await state.partialFile.exists()) await state.partialFile.delete();
+          if (await state.manifestFile.exists()) await state.manifestFile.delete();
+        } catch (_) {}
+      }
       onTransferProgress?.call(
         state.transferId,
         peerId,
@@ -1391,7 +1631,7 @@ class WebRtcService {
         0,
         true,
         false,
-        null,
+        preserve ? state.partialFile.path : null,
         'Storage error: $e',
       );
       return;
@@ -1425,20 +1665,38 @@ class WebRtcService {
         bps,
         true,
         false,
-        state.targetFile.path,
+        state.partialFile.path,
         null,
       );
     }
   }
 
-  Future<void> _abortIncoming(_IncomingStreamState inc, String reason) async {
+  Future<void> _abortIncoming(
+    _IncomingStreamState inc,
+    String reason, {
+    bool preservePartial = false,
+  }) async {
     inc.aborted = true;
     _incomingByStreamKey.remove('${inc.peerId}:${inc.streamId}');
     _incomingByTransferKey.remove('${inc.peerId}:${inc.transferId}');
     try {
-      await inc.sink.close();
-      if (await inc.targetFile.exists()) await inc.targetFile.delete();
+      await inc.sink.flush();
     } catch (_) {}
+    try {
+      await inc.sink.close();
+    } catch (_) {}
+
+    final keepPartial = preservePartial &&
+        inc.receivedBytes > 0 &&
+        inc.receivedBytes < inc.totalBytes &&
+        await inc.partialFile.exists();
+    if (!keepPartial) {
+      try {
+        if (await inc.partialFile.exists()) await inc.partialFile.delete();
+        if (await inc.manifestFile.exists()) await inc.manifestFile.delete();
+      } catch (_) {}
+    }
+
     onTransferProgress?.call(
       inc.transferId,
       inc.peerId,
@@ -1450,7 +1708,7 @@ class WebRtcService {
       0,
       true,
       false,
-      null,
+      keepPartial ? inc.partialFile.path : null,
       reason,
     );
   }
@@ -1498,6 +1756,7 @@ class WebRtcService {
     required String scope,
     int? preAllocatedStreamId,
     int? peerWindowBytes,
+    int startOffset = 0,
   }) async {
     final session = _sessions[peerId];
     final fileDc = session?.fileDc;
@@ -1532,6 +1791,7 @@ class WebRtcService {
     // Honor peer window safely clamped (1 MB–8 MB) to protect low-RAM devices.
     final effectiveWindow = (negotiatedWindow ?? maxUnackedWindow)
         .clamp(_minSafeWindowBytes, _maxSafeWindowBytes);
+    final safeStart = startOffset.clamp(0, totalBytes);
 
     final state = _OutgoingStreamState(
       transferId: transferId,
@@ -1539,15 +1799,21 @@ class WebRtcService {
       filePath: filePath,
       fileName: fileName,
       totalBytes: totalBytes,
-    )..doneCompleter = Completer<bool>();
+    )
+      ..sentBytes = safeStart
+      ..ackedBytes = safeStart
+      ..doneCompleter = Completer<bool>();
     _outgoingTransfers['$peerId:$transferId'] = state;
 
     final raf = await File(filePath).open(mode: FileMode.read);
+    if (safeStart > 0) {
+      await raf.setPosition(safeStart);
+    }
     final header = ByteData(4)..setUint32(0, streamId, Endian.big);
     final headerBytes = header.buffer.asUint8List();
 
     var lastSpeedAt = DateTime.now();
-    var lastSpeedBytes = 0;
+    var lastSpeedBytes = safeStart;
 
     try {
       final readBuffer = Uint8List(diskReadBufferBytes);
@@ -1731,7 +1997,7 @@ class WebRtcService {
   Future<void> cancelIncomingTransfer(String peerId, String transferId) async {
     final inc = _incomingByTransferKey.remove('$peerId:$transferId');
     if (inc != null) {
-      await _abortIncoming(inc, 'Cancelled by receiver');
+      await _abortIncoming(inc, 'Cancelled by receiver', preservePartial: false);
     }
     sendChatJson(peerId, {
       'type': 'file-cancel',
@@ -1752,6 +2018,7 @@ class WebRtcService {
       final out = _outgoingTransfers.remove(key);
       if (out != null) {
         out.aborted = true;
+        out.cancelReason = 'Peer disconnected';
         final ackC = out.ackCompleter;
         out.ackCompleter = null;
         if (ackC != null && !ackC.isCompleted) ackC.complete();
@@ -1764,7 +2031,7 @@ class WebRtcService {
         .toList()) {
       final inc = _incomingByTransferKey.remove(key);
       if (inc != null) {
-        unawaited(_abortIncoming(inc, 'Peer disconnected'));
+        unawaited(_abortIncoming(inc, 'Peer disconnected', preservePartial: true));
       }
     }
     for (final key in _pendingBinReady.keys

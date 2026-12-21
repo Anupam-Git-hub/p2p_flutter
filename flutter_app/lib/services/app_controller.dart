@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
+import 'package:archive/archive_io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -52,19 +55,26 @@ class AppController extends ChangeNotifier {
   bool connecting = false;
   int activeTabIndex = 1; // 0: Nearby & Files, 1: Chat, 2: Calls, 3: Map, 4: Game
   String activeChatThread = 'room';
+  int unreadChatCount = 0;
+  bool ephemeralMode = false;
+  bool isInPipMode = false;
+  VoidCallback? onEnterPipCloseOverlays;
 
   final Map<String, PeerInfo> peers = {};
   final List<ChatMessage> messages = [];
+  final List<ClipboardSnippet> clipboardSnippets = [];
   final Map<String, FileTransferItem> transfers = {};
   final List<PendingFileOffer> incomingFileOffers = [];
   final List<String> receivedFilePaths = [];
   final Set<String> savedToDevicePaths = {};
+  final Set<String> _ephemeralStagingZips = {};
+  final Set<String> _ephemeralVoiceNotes = {};
 
   // Typing indicators per thread: thread -> { peerId: (name, timer) }
   final Map<String, Map<String, ({String name, Timer timer})>> _typingMap = {};
   DateTime? _lastTypingSentAt;
 
-  // Call state
+  // Call state & audio routing
   bool inCall = false;
   bool callWithVideo = false;
   bool screenShareBusy = false;
@@ -72,6 +82,12 @@ class AppController extends ChangeNotifier {
   DateTime? callStartedAt;
   IncomingCallInvite? incomingCall;
   Timer? _callRingTimer;
+  Timer? _statsTimer;
+  CallStatsSnapshot? latestCallStats;
+  AudioOutputRoute audioOutputRoute = AudioOutputRoute.speaker;
+  bool bluetoothAvailable = false;
+  String? bluetoothDeviceName;
+  bool wiredHeadsetAvailable = false;
 
   // Voice Note recording
   bool isRecordingVoice = false;
@@ -82,6 +98,7 @@ class AppController extends ChangeNotifier {
   bool sharingLocation = false;
   Timer? _locationTimer;
   final Map<String, LocationPin> locationPins = {};
+  MeetupPin? meetupPin;
   MapTileStyle mapTileStyle = MapTileStyle.esriStreet;
 
   // Tic-Tac-Toe state
@@ -89,6 +106,8 @@ class AppController extends ChangeNotifier {
   TttInvite? incomingTttInvite;
   TttInvite? outgoingTttInvite;
   final List<String> toasts = [];
+
+  int get pendingFileOfferCount => incomingFileOffers.length;
 
   AppController() {
     myPeerId = 'and_${_uuid.v4().substring(0, 8)}';
@@ -101,6 +120,20 @@ class AppController extends ChangeNotifier {
     _nativeChannel.setMethodCallHandler((call) async {
       if (call.method == 'onDeepLink' && call.arguments is String) {
         applyInviteLink(call.arguments as String);
+      } else if (call.method == 'onPipModeChanged') {
+        final active = call.arguments == true;
+        isInPipMode = active;
+        if (active) {
+          onEnterPipCloseOverlays?.call();
+        }
+        notifyListeners();
+      } else if (call.method == 'onCallNotificationAction') {
+        final action = call.arguments as String?;
+        if (action == 'toggleMute' && inCall) {
+          unawaited(toggleMic());
+        } else if (action == 'endCall' && inCall) {
+          unawaited(endCall(notifyPeers: true));
+        }
       }
       return null;
     });
@@ -122,8 +155,10 @@ class AppController extends ChangeNotifier {
     locationIntervalSec = prefs.getInt('locInterval') ?? 15;
     locationConsentGiven = prefs.getBool('locConsent') ?? false;
     tttMuted = prefs.getBool('tttMuted') ?? false;
+    ephemeralMode = prefs.getBool('ephemeralMode') ?? false;
     final savedSite = (prefs.getString('webSiteBaseUrl') ?? '').trim();
     webSiteBaseUrl = savedSite.isNotEmpty ? savedSite : defaultWebSiteBaseUrl;
+    await _cleanupAllTransientCaches(clearNonSavedReceived: false);
     await _refreshSavedFilesList();
     notifyListeners();
   }
@@ -140,6 +175,7 @@ class AppController extends ChangeNotifier {
     await prefs.setInt('locInterval', locationIntervalSec);
     await prefs.setBool('locConsent', locationConsentGiven);
     await prefs.setBool('tttMuted', tttMuted);
+    await prefs.setBool('ephemeralMode', ephemeralMode);
     await prefs.setString('webSiteBaseUrl', webSiteBaseUrl.trim());
   }
 
@@ -284,8 +320,36 @@ class AppController extends ChangeNotifier {
 
   void setTab(int idx) {
     activeTabIndex = idx;
+    if (idx == 1) {
+      unreadChatCount = 0;
+    }
     notifyListeners();
   }
+
+  void toggleEphemeralMode() {
+    ephemeralMode = !ephemeralMode;
+    unawaited(_savePrefs());
+    showToast(
+      ephemeralMode
+          ? 'Ephemeral mode ON — chats & unsaved temp files clear on leave.'
+          : 'Ephemeral mode OFF.',
+    );
+    notifyListeners();
+  }
+
+  ({String words, String digits}) roomSafetyCode() =>
+      CryptoService.computeRoomSafetyCode(
+        room: roomName,
+        passphrase: passphrase,
+      );
+
+  ({String words, String digits}) safetyCodeForPeer(String peerId) =>
+      CryptoService.computeSafetyFingerprint(
+        room: roomName,
+        passphrase: passphrase,
+        localPeerId: myPeerId,
+        remotePeerId: peerId,
+      );
 
   void showToast(String text) {
     toasts.add(text);
@@ -397,11 +461,10 @@ class AppController extends ChangeNotifier {
           );
       item.transferredBytes = received;
       item.speedBps = bps;
-      item.localPath = savedPath ?? item.localPath;
-      if (error != null) {
-        item.status = TransferStatus.failed;
-        item.errorMessage = error;
-      } else if (completed) {
+      if (completed) {
+        item.localPath = savedPath ?? item.localPath;
+        item.partialPath = null;
+        item.canResume = false;
         item.status = TransferStatus.completed;
         if (isIncoming && savedPath != null) {
           _addSystemOrFileMessage(
@@ -417,8 +480,28 @@ class AppController extends ChangeNotifier {
           );
           _refreshSavedFilesList();
           showToast('Received $fileName');
+        } else if (!isIncoming) {
+          _maybeDeleteCompletedStagingFile(item.sourcePath);
+        }
+      } else if (error != null) {
+        item.status = TransferStatus.failed;
+        item.errorMessage = error;
+        if (isIncoming &&
+            savedPath != null &&
+            received > 0 &&
+            received < total) {
+          item.partialPath = savedPath;
+          item.canResume = peers[peerId]?.supportsResume ?? false;
+        } else if (!isIncoming) {
+          final isUserCancel = error.toLowerCase().contains('cancel');
+          if (isUserCancel) {
+            _maybeDeleteCompletedStagingFile(item.sourcePath);
+          }
         }
       } else {
+        if (isIncoming && savedPath != null) {
+          item.partialPath = savedPath;
+        }
         item.status = TransferStatus.transferring;
       }
       transfers[key] = item;
@@ -619,7 +702,10 @@ class AppController extends ChangeNotifier {
 
       peers.clear();
       messages.clear();
+      clipboardSnippets.clear();
       locationPins.clear();
+      meetupPin = null;
+      unreadChatCount = 0;
 
       await signaling.connect(
         mode: mode,
@@ -630,14 +716,7 @@ class AppController extends ChangeNotifier {
       );
 
       inRoom = true;
-      unawaited(
-        _startForegroundService(
-          'P2P Room: $roomName',
-          mode == SignalingMode.nearby
-              ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
-              : 'Encrypted P2P session active',
-        ),
-      );
+      unawaited(_syncCallNotification());
     } finally {
       connecting = false;
       notifyListeners();
@@ -669,16 +748,24 @@ class AppController extends ChangeNotifier {
     incomingTttInvite = null;
     outgoingTttInvite = null;
     _pendingOutgoingFileOffers.clear();
+    _resumableOutgoingMeta.clear();
     if (ttt.mode == TttMode.peer) {
       ttt = const TttGameState(mode: TttMode.bot);
     }
     await endCall(notifyPeers: true);
     await signaling.disconnect();
     await webrtc.disposeAll();
+    await _cleanupAllTransientCaches(clearNonSavedReceived: ephemeralMode);
+    if (ephemeralMode) {
+      transfers.clear();
+    }
     peers.clear();
     messages.clear();
+    clipboardSnippets.clear();
     incomingFileOffers.clear();
     locationPins.clear();
+    meetupPin = null;
+    unreadChatCount = 0;
     activeChatThread = 'room';
     inRoom = false;
     await _stopForegroundService();
@@ -696,11 +783,21 @@ class AppController extends ChangeNotifier {
     ].request();
   }
 
-  Future<void> _startForegroundService(String title, String body) async {
+  Future<void> _syncCallNotification() async {
+    if (!inRoom) return;
+    final body = inCall
+        ? (webrtc.micMuted
+            ? 'In ${callWithVideo ? "video" : "voice"} call · Mic muted'
+            : 'In ${callWithVideo ? "video" : "voice"} call · Live')
+        : (signalingMode == SignalingMode.nearby
+            ? 'Nearby Bluetooth / Wi-Fi / Hotspot active'
+            : 'Encrypted P2P session active');
     try {
-      await _nativeChannel.invokeMethod('startForegroundService', {
-        'title': title,
+      await _nativeChannel.invokeMethod('updateCallNotification', {
+        'title': 'P2P Room: $roomName',
         'body': body,
+        'inCall': inCall,
+        'micMuted': webrtc.micMuted,
       });
     } catch (_) {}
   }
@@ -755,9 +852,127 @@ class AppController extends ChangeNotifier {
 
   Future<bool> enterAndroidPip() async {
     try {
-      return await _nativeChannel.invokeMethod<bool>('enterPip') ?? false;
+      return await _nativeChannel.invokeMethod<bool>('enterPip', {
+            'inCall': inCall,
+            'micMuted': webrtc.micMuted,
+          }) ??
+          false;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> refreshAudioOutputs() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _nativeChannel.invokeMethod('getAudioOutputs');
+      if (raw is Map) {
+        audioOutputRoute = AudioOutputRouteX.fromId(raw['current']?.toString());
+        bluetoothAvailable = raw['bluetoothAvailable'] == true;
+        bluetoothDeviceName = raw['bluetoothName']?.toString();
+        wiredHeadsetAvailable = raw['wiredAvailable'] == true;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setAudioOutput(AudioOutputRoute route) async {
+    if (!Platform.isAndroid) return;
+    try {
+      final raw = await _nativeChannel.invokeMethod('setAudioOutput', {
+        'route': route.id,
+      });
+      if (raw is Map) {
+        audioOutputRoute = AudioOutputRouteX.fromId(
+          (raw['applied'] ?? raw['current'])?.toString(),
+        );
+        bluetoothAvailable = raw['bluetoothAvailable'] == true;
+        bluetoothDeviceName = raw['bluetoothName']?.toString();
+        wiredHeadsetAvailable = raw['wiredAvailable'] == true;
+        final err = raw['error']?.toString();
+        if (err != null && err.isNotEmpty) {
+          showToast(err);
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void _startCallStatsTimer() {
+    _statsTimer?.cancel();
+    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!inCall) return;
+      final snap = await webrtc.collectCallStats();
+      if (snap != null && inCall) {
+        latestCallStats = snap;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _stopCallStatsTimer() {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    latestCallStats = null;
+  }
+
+  Future<void> _maybeDeleteCompletedStagingFile(String? sourcePath) async {
+    if (sourcePath == null) return;
+    final stillInUse = transfers.values.any(
+      (t) =>
+          t.sourcePath == sourcePath &&
+          (t.status == TransferStatus.transferring ||
+              t.status == TransferStatus.pendingOffer),
+    );
+    if (stillInUse) return;
+    if (_ephemeralStagingZips.remove(sourcePath) ||
+        _ephemeralVoiceNotes.remove(sourcePath)) {
+      try {
+        final f = File(sourcePath);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _cleanupAllTransientCaches({
+    bool clearNonSavedReceived = false,
+  }) async {
+    await webrtc.clearPartialCache();
+    try {
+      final tmp = await getTemporaryDirectory();
+      final zipDir = Directory(p.join(tmp.path, 'p2p_zip_cache'));
+      if (await zipDir.exists()) {
+        await zipDir.delete(recursive: true);
+      }
+      final tmpEntities = await tmp.list().toList();
+      for (final entity in tmpEntities) {
+        if (entity is File) {
+          final base = p.basename(entity.path);
+          if (base.startsWith('vn_') && base.endsWith('.m4a')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    _ephemeralStagingZips.clear();
+    _ephemeralVoiceNotes.clear();
+    if (Platform.isAndroid) {
+      try {
+        await _nativeChannel.invokeMethod('clearTransientCaches');
+      } catch (_) {}
+    }
+    if (clearNonSavedReceived) {
+      for (final fp in receivedFilePaths.toList()) {
+        if (!savedToDevicePaths.contains(fp)) {
+          try {
+            final f = File(fp);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+          receivedFilePaths.remove(fp);
+        }
+      }
     }
   }
 
@@ -765,6 +980,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _callRingTimer?.cancel();
     _locationTimer?.cancel();
+    _statsTimer?.cancel();
     for (final threadMap in _typingMap.values) {
       for (final entry in threadMap.values) {
         entry.timer.cancel();
@@ -808,7 +1024,11 @@ class AppController extends ChangeNotifier {
     });
   }
 
-  void sendChatMessage(String text, {String? thread}) {
+  void sendChatMessage(
+    String text, {
+    String? thread,
+    ChatMessage? replyTo,
+  }) {
     final clean = text.trim();
     if (clean.isEmpty) return;
     final targetThread = thread ?? activeChatThread;
@@ -817,7 +1037,17 @@ class AppController extends ChangeNotifier {
 
     notifyTyping(false, thread: targetThread);
 
-    final wire = {
+    String? replyPreview;
+    if (replyTo != null) {
+      replyPreview = replyTo.kind == ChatMessageKind.text
+          ? replyTo.text
+          : (replyTo.fileName ?? 'Attachment');
+      if (replyPreview.length > 90) {
+        replyPreview = '${replyPreview.substring(0, 87)}...';
+      }
+    }
+
+    final wire = <String, dynamic>{
       'type': 'msg',
       'id': msgId,
       'text': clean,
@@ -826,6 +1056,9 @@ class AppController extends ChangeNotifier {
       'senderId': myPeerId,
       'senderName': displayName,
       'ts': DateTime.now().millisecondsSinceEpoch,
+      if (replyTo != null) 'replyToId': replyTo.id,
+      if (replyTo != null) 'replyToSender': replyTo.senderName,
+      if (replyPreview != null) 'replyToPreview': replyPreview,
     };
 
     _dispatchAppPayload(targetThread, wire);
@@ -836,7 +1069,55 @@ class AppController extends ChangeNotifier {
       senderName: displayName,
       isSelf: true,
       text: clean,
+      replyToId: replyTo?.id,
+      replyToSender: replyTo?.senderName,
+      replyToPreview: replyPreview,
     ));
+    notifyListeners();
+  }
+
+  void toggleReaction(ChatMessage msg, String emoji) {
+    final set = msg.reactions.putIfAbsent(emoji, () => <String>{});
+    final adding = !set.contains(myPeerId);
+    if (adding) {
+      set.add(myPeerId);
+    } else {
+      set.remove(myPeerId);
+      if (set.isEmpty) msg.reactions.remove(emoji);
+    }
+    final scope = msg.thread == 'room' ? 'room' : 'dm';
+    _dispatchAppPayload(msg.thread, {
+      'type': 'msg-react',
+      'msgId': msg.id,
+      'emoji': emoji,
+      'op': adding ? 'add' : 'remove',
+      'scope': scope,
+      'senderId': myPeerId,
+    });
+    notifyListeners();
+  }
+
+  void sendClipboardSnippet(String rawText) {
+    final clean = rawText.trim();
+    if (clean.isEmpty) return;
+    final clipId = _uuid.v4();
+    final snippet = ClipboardSnippet(
+      id: clipId,
+      text: clean,
+      senderId: myPeerId,
+      senderName: displayName,
+      isSelf: true,
+    );
+    clipboardSnippets.insert(0, snippet);
+    if (clipboardSnippets.length > 15) clipboardSnippets.removeLast();
+    _dispatchAppPayload('room', {
+      'type': 'clipboard-sync',
+      'id': clipId,
+      'text': clean,
+      'senderId': myPeerId,
+      'senderName': displayName,
+      'ts': snippet.timestamp.millisecondsSinceEpoch,
+    });
     notifyListeners();
   }
 
@@ -868,6 +1149,7 @@ class AppController extends ChangeNotifier {
       if (path != null && started != null) {
         final f = File(path);
         if (await f.exists()) {
+          _ephemeralVoiceNotes.add(path);
           final size = await f.length();
           await sendFileToRoomOrPeer(
             filePath: path,
@@ -906,6 +1188,81 @@ class AppController extends ChangeNotifier {
   // =========================================================================
   // Unified Large File Sharing (Internet WebRTC + Offline Nearby BT/Wi-Fi)
   // =========================================================================
+
+  Future<void> sendBundledZipToRoomOrPeer({
+    List<String> filePaths = const [],
+    String? folderPath,
+    String? archiveName,
+    String? thread,
+  }) async {
+    if (filePaths.isEmpty && (folderPath == null || folderPath.isEmpty)) return;
+    if (peers.isEmpty) {
+      showToast('No connected peers yet. Pair or connect a device first.');
+      return;
+    }
+    try {
+      final tmp = await getTemporaryDirectory();
+      final zipDir = Directory(p.join(tmp.path, 'p2p_zip_cache'));
+      if (!await zipDir.exists()) await zipDir.create(recursive: true);
+
+      final rawBase = (archiveName?.trim().isNotEmpty == true)
+          ? archiveName!.trim()
+          : (folderPath != null
+              ? p.basename(folderPath)
+              : 'bundle_${DateTime.now().millisecondsSinceEpoch}');
+      final safeBase = rawBase.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final zipFileName = safeBase.toLowerCase().endsWith('.zip')
+          ? safeBase
+          : '$safeBase.zip';
+      final zipPath = p.join(
+        zipDir.path,
+        '${DateTime.now().millisecondsSinceEpoch}_$zipFileName',
+      );
+
+      showToast('Creating $zipFileName...');
+      final createdSize = await Isolate.run<int>(() {
+        final encoder = ZipFileEncoder()..create(zipPath);
+        try {
+          if (folderPath != null && folderPath.isNotEmpty) {
+            final dir = Directory(folderPath);
+            if (dir.existsSync()) {
+              encoder.addDirectory(dir, includeDirName: true);
+            }
+          }
+          for (final fp in filePaths) {
+            final f = File(fp);
+            if (f.existsSync()) {
+              encoder.addFile(f);
+            }
+          }
+        } finally {
+          encoder.close();
+        }
+        final out = File(zipPath);
+        return out.existsSync() ? out.lengthSync() : 0;
+      });
+
+      if (createdSize <= 0) {
+        try {
+          final f = File(zipPath);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+        showToast('Selected folder or files were empty.');
+        return;
+      }
+
+      _ephemeralStagingZips.add(zipPath);
+      await sendFileToRoomOrPeer(
+        filePath: zipPath,
+        fileName: zipFileName,
+        mimeType: 'application/zip',
+        totalBytes: createdSize,
+        thread: thread,
+      );
+    } catch (e) {
+      showToast('Could not bundle archive: $e');
+    }
+  }
 
   Future<void> sendFileToRoomOrPeer({
     required String filePath,
@@ -953,6 +1310,7 @@ class AppController extends ChangeNotifier {
           totalBytes: totalBytes,
           direction: TransferDirection.sending,
           channelKind: TransferChannelKind.nearbyOffline,
+          sourcePath: filePath,
         );
         notifyListeners();
         unawaited(signaling.nearby.sendNearbyFile(
@@ -965,6 +1323,22 @@ class AppController extends ChangeNotifier {
           thread: targetThread,
         ));
       } else if (totalBytes <= inlineFileLimitBytes) {
+        final key = 'out:${peer.id}:$transferId';
+        transfers[key] = FileTransferItem(
+          id: key,
+          transferId: transferId,
+          peerId: peer.id,
+          peerName: peer.name,
+          thread: targetThread,
+          fileName: fileName,
+          mimeType: mimeType,
+          totalBytes: totalBytes,
+          direction: TransferDirection.sending,
+          channelKind: signalingMode == SignalingMode.nearby
+              ? TransferChannelKind.lanWifi
+              : TransferChannelKind.webrtcInternet,
+          sourcePath: filePath,
+        );
         // Auto-inline binary stream (<= 10 MB)
         unawaited(webrtc.sendFileStreamToPeer(
           peerId: peer.id,
@@ -992,14 +1366,19 @@ class AppController extends ChangeNotifier {
               ? TransferChannelKind.lanWifi
               : TransferChannelKind.webrtcInternet,
           status: TransferStatus.pendingOffer,
+          sourcePath: filePath,
+          canResume: true,
+          peerSupportsResume: peer.supportsResume,
         );
-        _pendingOutgoingFileOffers['${peer.id}:$transferId'] = (
+        final meta = (
           filePath: filePath,
           fileName: fileName,
           mimeType: mimeType,
           totalBytes: totalBytes,
           scope: scope,
         );
+        _pendingOutgoingFileOffers['${peer.id}:$transferId'] = meta;
+        _resumableOutgoingMeta['${peer.id}:$transferId'] = meta;
         webrtc.sendChatJson(peer.id, {
           'type': 'file-offer',
           'transferId': transferId,
@@ -1007,6 +1386,7 @@ class AppController extends ChangeNotifier {
           'mimeType': mimeType,
           'size': totalBytes,
           'scope': scope,
+          'resumable': true,
         });
       }
     }
@@ -1023,8 +1403,30 @@ class AppController extends ChangeNotifier {
         String scope
       })> _pendingOutgoingFileOffers = {};
 
-  Future<void> acceptIncomingFileOffer(PendingFileOffer offer) async {
+  final Map<
+      String,
+      ({
+        String filePath,
+        String fileName,
+        String mimeType,
+        int totalBytes,
+        String scope
+      })> _resumableOutgoingMeta = {};
+
+  Future<void> acceptIncomingFileOffer(
+    PendingFileOffer offer, {
+    bool resumeFromCache = true,
+  }) async {
     incomingFileOffers.remove(offer);
+    final offset = (resumeFromCache &&
+            offer.peerSupportsResume &&
+            offer.existingPartialBytes > 0 &&
+            offer.existingPartialBytes < offer.size)
+        ? offer.existingPartialBytes
+        : 0;
+    if (offset == 0) {
+      await webrtc.deletePartialFor(offer.peerId, offer.fileName, offer.size);
+    }
     final streamId = await webrtc.prepareIncomingFileStream(
       peerId: offer.peerId,
       transferId: offer.transferId,
@@ -1033,18 +1435,80 @@ class AppController extends ChangeNotifier {
       thread: offer.thread,
       totalBytes: offer.size,
       inline: false,
+      resumeFromOffset: offset,
+    );
+    final key = 'in:${offer.peerId}:${offer.transferId}';
+    transfers[key] = FileTransferItem(
+      id: key,
+      transferId: offer.transferId,
+      peerId: offer.peerId,
+      peerName: offer.peerName,
+      thread: offer.thread,
+      fileName: offer.fileName,
+      mimeType: offer.mimeType,
+      totalBytes: offer.size,
+      direction: TransferDirection.receiving,
+      channelKind: offer.channelKind == TransferChannelKind.nearbyOffline
+          ? TransferChannelKind.nearbyOffline
+          : TransferChannelKind.webrtcInternet,
+      status: TransferStatus.transferring,
+      transferredBytes: offset,
+      partialPath: offer.existingPartialPath,
+      canResume: offer.peerSupportsResume,
+      peerSupportsResume: offer.peerSupportsResume,
     );
     webrtc.sendChatJson(offer.peerId, {
       'type': 'file-accept',
       'transferId': offer.transferId,
       'streamId': streamId,
       'window': WebRtcService.maxUnackedWindow,
+      if (offset > 0) 'offset': offset,
     });
     notifyListeners();
   }
 
+  Future<void> resumeFailedTransfer(FileTransferItem item) async {
+    if (item.direction != TransferDirection.receiving || !item.canResume) return;
+    if (!webrtc.isPeerDataOpen(item.peerId)) {
+      showToast('Peer must be connected to resume transfer.');
+      return;
+    }
+    final cand = await webrtc.getPartialResumeCandidate(
+      item.peerId,
+      item.fileName,
+      item.totalBytes,
+    );
+    final offset = cand?.bytes ?? 0;
+    final streamId = await webrtc.prepareIncomingFileStream(
+      peerId: item.peerId,
+      transferId: item.transferId,
+      fileName: item.fileName,
+      mimeType: item.mimeType,
+      thread: item.thread,
+      totalBytes: item.totalBytes,
+      inline: false,
+      resumeFromOffset: offset,
+    );
+    item.status = TransferStatus.transferring;
+    item.transferredBytes = offset;
+    item.errorMessage = null;
+    item.partialPath = cand?.partialPath;
+    notifyListeners();
+
+    webrtc.sendChatJson(item.peerId, {
+      'type': 'file-resume-request',
+      'transferId': item.transferId,
+      'fileName': item.fileName,
+      'totalBytes': item.totalBytes,
+      'streamId': streamId,
+      'window': WebRtcService.maxUnackedWindow,
+      'offset': offset,
+    });
+  }
+
   void declineIncomingFileOffer(PendingFileOffer offer) {
     incomingFileOffers.remove(offer);
+    unawaited(webrtc.deletePartialFor(offer.peerId, offer.fileName, offer.size));
     webrtc.sendChatJson(offer.peerId, {
       'type': 'file-decline',
       'transferId': offer.transferId,
@@ -1054,10 +1518,12 @@ class AppController extends ChangeNotifier {
 
   void cancelOutgoingFileOffer(FileTransferItem item) {
     _pendingOutgoingFileOffers.remove('${item.peerId}:${item.transferId}');
+    _resumableOutgoingMeta.remove('${item.peerId}:${item.transferId}');
     webrtc.sendChatJson(item.peerId, {
       'type': 'file-offer-cancel',
       'transferId': item.transferId,
     });
+    unawaited(_maybeDeleteCompletedStagingFile(item.sourcePath));
     transfers.remove(item.id);
     notifyListeners();
   }
@@ -1072,6 +1538,8 @@ class AppController extends ChangeNotifier {
     final isIncoming = item.direction == TransferDirection.receiving;
     item.status = TransferStatus.failed;
     item.speedBps = 0;
+    item.canResume = false;
+    item.partialPath = null;
     item.errorMessage =
         isIncoming ? 'Cancelled by receiver' : 'Cancelled by sender';
     notifyListeners();
@@ -1087,8 +1555,11 @@ class AppController extends ChangeNotifier {
 
     if (isIncoming) {
       await webrtc.cancelIncomingTransfer(item.peerId, item.transferId);
+      await webrtc.deletePartialFor(item.peerId, item.fileName, item.totalBytes);
     } else {
+      _resumableOutgoingMeta.remove('${item.peerId}:${item.transferId}');
       await webrtc.cancelOutgoingTransfer(item.peerId, item.transferId);
+      await _maybeDeleteCompletedStagingFile(item.sourcePath);
     }
   }
 
@@ -1122,6 +1593,9 @@ class AppController extends ChangeNotifier {
     inCall = true;
     callWithVideo = video;
     callStartedAt = DateTime.now();
+    unawaited(_syncCallNotification());
+    unawaited(refreshAudioOutputs());
+    _startCallStatsTimer();
 
     for (final pid in peers.keys) {
       _dispatchAppPayload(pid, {
@@ -1157,6 +1631,9 @@ class AppController extends ChangeNotifier {
     callWithVideo = inv.video;
     callStartedAt = DateTime.now();
     peers[inv.peerId]?.inCall = true;
+    unawaited(_syncCallNotification());
+    unawaited(refreshAudioOutputs());
+    _startCallStatsTimer();
 
     _dispatchAppPayload(inv.peerId, {
       'type': 'call-accept',
@@ -1182,6 +1659,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> endCall({bool notifyPeers = true}) async {
     _callRingTimer?.cancel();
+    _stopCallStatsTimer();
     incomingCall = null;
     if (notifyPeers && inCall) {
       webrtc.broadcastChatJson({
@@ -1203,6 +1681,7 @@ class AppController extends ChangeNotifier {
     if (wasSharing) {
       unawaited(_setMediaProjectionForeground(false));
     }
+    unawaited(_syncCallNotification());
     notifyListeners();
   }
 
@@ -1212,6 +1691,7 @@ class AppController extends ChangeNotifier {
       'type': 'media-state',
       ..._localMediaStatePayload(),
     });
+    unawaited(_syncCallNotification());
     notifyListeners();
   }
 
@@ -1349,6 +1829,62 @@ class AppController extends ChangeNotifier {
     locationPins.remove(myPeerId);
     _dispatchAppPayload('room', {'type': 'location-stop'});
     notifyListeners();
+  }
+
+  void setMeetupPin(double lat, double lng, {String label = 'Meet here'}) {
+    final pin = MeetupPin(
+      lat: lat,
+      lng: lng,
+      label: label,
+      setById: myPeerId,
+      setByName: displayName,
+      updatedAt: DateTime.now(),
+      isSelf: true,
+    );
+    meetupPin = pin;
+    _dispatchAppPayload('room', {
+      'type': 'meetup-pin',
+      'lat': lat,
+      'lng': lng,
+      'label': label,
+      'senderName': displayName,
+      'ts': pin.updatedAt.millisecondsSinceEpoch,
+    });
+    notifyListeners();
+  }
+
+  void clearMeetupPin() {
+    if (meetupPin == null) return;
+    meetupPin = null;
+    _dispatchAppPayload('room', {'type': 'meetup-pin-clear'});
+    notifyListeners();
+  }
+
+  double distanceMetersBetween(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    const dist = Distance();
+    return dist.as(
+      LengthUnit.Meter,
+      LatLng(lat1, lng1),
+      LatLng(lat2, lng2),
+    );
+  }
+
+  String formatDistance(double meters) {
+    if (meters < 1000) return '${meters.round()} m';
+    if (meters < 10000) return '${(meters / 1000).toStringAsFixed(2)} km';
+    return '${(meters / 1000).toStringAsFixed(1)} km';
+  }
+
+  String compassBearing(double lat1, double lng1, double lat2, double lng2) {
+    const dist = Distance();
+    final deg = (dist.bearing(LatLng(lat1, lng1), LatLng(lat2, lng2)) + 360) % 360;
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    return dirs[((deg + 22.5) / 45).floor() % 8];
   }
 
   // =========================================================================
@@ -1693,6 +2229,16 @@ class AppController extends ChangeNotifier {
     final pName = peers[peerId]?.name ?? 'Peer';
 
     switch (type) {
+      case 'dc-caps':
+        final capPeer = peers[peerId];
+        if (capPeer != null) {
+          capPeer.supportsRtcSignal = msg['rtcSignal'] != false;
+          capPeer.supportsBinFile = msg['binFile'] != false;
+          capPeer.supportsResume = msg['resume'] == true;
+          notifyListeners();
+        }
+        break;
+
       case 'msg':
       case 'chat':
         final scope = msg['scope'] == 'dm' ? peerId : 'room';
@@ -1705,8 +2251,54 @@ class AppController extends ChangeNotifier {
           senderName: (msg['senderName'] as String?) ?? pName,
           isSelf: false,
           text: text,
+          replyToId: msg['replyToId'] as String?,
+          replyToSender: msg['replyToSender'] as String?,
+          replyToPreview: msg['replyToPreview'] as String?,
         ));
+        if (activeTabIndex != 1) unreadChatCount += 1;
         notifyListeners();
+        break;
+
+      case 'msg-react':
+        final targetId = msg['msgId'] as String?;
+        final emoji = msg['emoji'] as String?;
+        final op = msg['op'] as String? ?? 'add';
+        if (targetId != null && emoji != null && emoji.isNotEmpty) {
+          for (final m in messages) {
+            if (m.id == targetId) {
+              final set = m.reactions.putIfAbsent(emoji, () => <String>{});
+              if (op == 'remove') {
+                set.remove(peerId);
+                if (set.isEmpty) m.reactions.remove(emoji);
+              } else {
+                set.add(peerId);
+              }
+              notifyListeners();
+              break;
+            }
+          }
+        }
+        break;
+
+      case 'clipboard-sync':
+        final cText = (msg['text'] as String?) ?? '';
+        if (cText.trim().isEmpty) break;
+        final cid = (msg['id'] as String?) ?? _uuid.v4();
+        if (!clipboardSnippets.any((c) => c.id == cid)) {
+          clipboardSnippets.insert(
+            0,
+            ClipboardSnippet(
+              id: cid,
+              text: cText,
+              senderId: peerId,
+              senderName: (msg['senderName'] as String?) ?? pName,
+              isSelf: false,
+            ),
+          );
+          if (clipboardSnippets.length > 15) clipboardSnippets.removeLast();
+          showToast('$pName shared a clipboard snippet');
+          notifyListeners();
+        }
         break;
 
       case 'typing':
@@ -1767,19 +2359,33 @@ class AppController extends ChangeNotifier {
           (o) => o.peerId == peerId && o.transferId == tid,
         );
         if (dup) break;
+        final fileName = (msg['fileName'] as String?) ?? 'large_file';
+        final size = (msg['size'] as num?)?.toInt() ?? 0;
+        final peerSupportsResume =
+            (msg['resumable'] == true) || (peers[peerId]?.supportsResume == true);
+        final partial = peerSupportsResume
+            ? await webrtc.getPartialResumeCandidate(peerId, fileName, size)
+            : null;
         incomingFileOffers.add(PendingFileOffer(
           transferId: tid,
           peerId: peerId,
           peerName: pName,
           thread: msg['scope'] == 'dm' ? peerId : 'room',
-          fileName: (msg['fileName'] as String?) ?? 'large_file',
+          fileName: fileName,
           mimeType: (msg['mimeType'] as String?) ?? 'application/octet-stream',
-          size: (msg['size'] as num?)?.toInt() ?? 0,
+          size: size,
           channelKind: signalingMode == SignalingMode.nearby
               ? TransferChannelKind.lanWifi
               : TransferChannelKind.webrtcInternet,
+          peerSupportsResume: peerSupportsResume,
+          existingPartialBytes: partial?.bytes ?? 0,
+          existingPartialPath: partial?.partialPath,
         ));
-        showToast('$pName wants to send a large file');
+        showToast(
+          partial != null
+              ? '$pName offered $fileName (resumable from cache)'
+              : '$pName wants to send a large file',
+        );
         notifyListeners();
         break;
 
@@ -1794,7 +2400,9 @@ class AppController extends ChangeNotifier {
         final tid = msg['transferId'] as String? ?? '';
         final sid = (msg['streamId'] as num?)?.toInt();
         final win = (msg['window'] as num?)?.toInt();
-        final meta = _pendingOutgoingFileOffers.remove('$peerId:$tid');
+        final offset = (msg['offset'] as num?)?.toInt() ?? 0;
+        final meta = _pendingOutgoingFileOffers.remove('$peerId:$tid') ??
+            _resumableOutgoingMeta['$peerId:$tid'];
         if (meta != null && sid != null) {
           unawaited(webrtc.sendFileStreamToPeer(
             peerId: peerId,
@@ -1806,15 +2414,66 @@ class AppController extends ChangeNotifier {
             scope: meta.scope,
             preAllocatedStreamId: sid,
             peerWindowBytes: win,
+            startOffset: offset,
           ));
+        }
+        break;
+
+      case 'file-resume-request':
+        final tid = msg['transferId'] as String? ?? '';
+        final sid = (msg['streamId'] as num?)?.toInt();
+        final win = (msg['window'] as num?)?.toInt();
+        final offset = (msg['offset'] as num?)?.toInt() ?? 0;
+        final fName = msg['fileName'] as String?;
+        final totalBytes = (msg['totalBytes'] as num?)?.toInt();
+        var meta = _resumableOutgoingMeta['$peerId:$tid'];
+        if (meta == null && fName != null && totalBytes != null) {
+          for (final e in _resumableOutgoingMeta.entries) {
+            if (e.key.startsWith('$peerId:') &&
+                e.value.fileName == fName &&
+                e.value.totalBytes == totalBytes) {
+              meta = e.value;
+              break;
+            }
+          }
+        }
+        if (meta != null && sid != null && await File(meta.filePath).exists()) {
+          final existingItem = transfers['out:$peerId:$tid'];
+          if (existingItem != null) {
+            existingItem.status = TransferStatus.transferring;
+            existingItem.transferredBytes = offset;
+            existingItem.errorMessage = null;
+          }
+          notifyListeners();
+          unawaited(webrtc.sendFileStreamToPeer(
+            peerId: peerId,
+            transferId: tid,
+            filePath: meta.filePath,
+            fileName: meta.fileName,
+            mimeType: meta.mimeType,
+            totalBytes: meta.totalBytes,
+            scope: meta.scope,
+            preAllocatedStreamId: sid,
+            peerWindowBytes: win,
+            startOffset: offset,
+          ));
+        } else {
+          webrtc.sendChatJson(peerId, {
+            'type': 'file-cancel',
+            'transferId': tid,
+            'role': 'sender',
+            'reason': 'Source file no longer available on sender',
+          });
         }
         break;
 
       case 'file-decline':
         final tid = msg['transferId'] as String? ?? '';
-        _pendingOutgoingFileOffers.remove('$peerId:$tid');
+        final declinedMeta = _pendingOutgoingFileOffers.remove('$peerId:$tid');
+        _resumableOutgoingMeta.remove('$peerId:$tid');
         final item = transfers['out:$peerId:$tid'];
         if (item != null) item.status = TransferStatus.declined;
+        unawaited(_maybeDeleteCompletedStagingFile(declinedMeta?.filePath));
         showToast('$pName declined the file.');
         notifyListeners();
         break;
@@ -1907,6 +2566,31 @@ class AppController extends ChangeNotifier {
       case 'location-stop':
         locationPins.remove(peerId);
         notifyListeners();
+        break;
+
+      case 'meetup-pin':
+        final lat = (msg['lat'] as num?)?.toDouble();
+        final lng = (msg['lng'] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          meetupPin = MeetupPin(
+            lat: lat,
+            lng: lng,
+            label: (msg['label'] as String?) ?? 'Meet here',
+            setById: peerId,
+            setByName: (msg['senderName'] as String?) ?? pName,
+            updatedAt: DateTime.now(),
+            isSelf: false,
+          );
+          showToast('$pName set a meetup pin');
+          notifyListeners();
+        }
+        break;
+
+      case 'meetup-pin-clear':
+        if (meetupPin != null) {
+          meetupPin = null;
+          notifyListeners();
+        }
         break;
 
       case 'ttt-invite':
@@ -2059,6 +2743,9 @@ class AppController extends ChangeNotifier {
       localFilePath: localPath,
       transferId: transferId,
     ));
+    if (!isSelf && activeTabIndex != 1) {
+      unreadChatCount += 1;
+    }
   }
 
   Future<void> _refreshSavedFilesList() async {
@@ -2150,6 +2837,7 @@ class AppController extends ChangeNotifier {
     String filePath, {
     String? fileName,
     String? mimeType,
+    bool chooseApp = false,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -2165,6 +2853,7 @@ class AppController extends ChangeNotifier {
           'path': filePath,
           'fileName': cleanName,
           'mimeType': resolvedMime,
+          'chooseApp': chooseApp,
         });
         if (raw is Map) {
           if (raw['ok'] == true) return;
@@ -2176,7 +2865,6 @@ class AppController extends ChangeNotifier {
           }
           final err = raw['error']?.toString().trim();
           if (err != null && err.isNotEmpty) {
-            // Fallback once via OpenFilex before reporting error
             final res = await OpenFilex.open(filePath, type: resolvedMime);
             if (res.type == ResultType.done) return;
             showToast(err);

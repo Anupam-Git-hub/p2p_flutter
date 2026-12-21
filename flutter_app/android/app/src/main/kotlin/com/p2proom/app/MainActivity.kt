@@ -1,8 +1,15 @@
 package com.p2proom.app
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -29,6 +36,9 @@ class MainActivity : FlutterActivity() {
     private val channelName = "com.p2proom.app/native"
     private var methodChannel: MethodChannel? = null
     private var initialLink: String? = null
+    private var activeAudioRoute: String = "speaker"
+    private var lastCallMuted: Boolean = false
+    private var lastInCall: Boolean = false
 
     private fun extractLink(intent: Intent?): String? {
         if (intent == null) return null
@@ -46,6 +56,13 @@ class MainActivity : FlutterActivity() {
         initialLink = extractLink(intent)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         methodChannel = channel
+
+        P2pForegroundService.actionHandler = { action ->
+            runOnUiThread {
+                methodChannel?.invokeMethod("onCallNotificationAction", action)
+            }
+        }
+
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getInitialLink" -> {
@@ -87,18 +104,31 @@ class MainActivity : FlutterActivity() {
                 "getAndroidSdkInt" -> {
                     result.success(Build.VERSION.SDK_INT)
                 }
-                "startForegroundService" -> {
+                "startForegroundService", "updateCallNotification" -> {
                     val title = call.argument<String>("title") ?: "P2P Room Active"
                     val body = call.argument<String>("body") ?: "Encrypted P2P session running"
+                    val inCall = call.argument<Boolean>("inCall") ?: false
+                    val micMuted = call.argument<Boolean>("micMuted") ?: false
+                    lastInCall = inCall
+                    lastCallMuted = micMuted
                     val intent = Intent(this, P2pForegroundService::class.java).apply {
+                        action = P2pForegroundService.ACTION_UPDATE_STATE
                         putExtra("title", title)
                         putExtra("body", body)
+                        putExtra("inCall", inCall)
+                        putExtra("micMuted", micMuted)
                     }
                     try {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             startForegroundService(intent)
                         } else {
                             startService(intent)
+                        }
+                        if (inCall && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode) {
+                            try {
+                                setPictureInPictureParams(buildPipParams())
+                            } catch (_: Throwable) {
+                            }
                         }
                         result.success(true)
                     } catch (_: Throwable) {
@@ -201,6 +231,8 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stopForegroundService" -> {
+                    lastInCall = false
+                    lastCallMuted = false
                     try {
                         stopService(Intent(this, ScreenShareService::class.java))
                     } catch (_: Throwable) {
@@ -214,16 +246,39 @@ class MainActivity : FlutterActivity() {
                 "enterPip" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try {
-                            val params = PictureInPictureParams.Builder()
-                                .setAspectRatio(Rational(16, 9))
-                                .build()
-                            result.success(enterPictureInPictureMode(params))
+                            lastInCall = call.argument<Boolean>("inCall") ?: lastInCall
+                            lastCallMuted = call.argument<Boolean>("micMuted") ?: lastCallMuted
+                            val entered = enterPictureInPictureMode(buildPipParams())
+                            if (entered) {
+                                methodChannel?.invokeMethod("onPipModeChanged", true)
+                            }
+                            result.success(entered)
                         } catch (_: Throwable) {
                             result.success(false)
                         }
                     } else {
                         result.success(false)
                     }
+                }
+                "getAudioOutputs" -> {
+                    result.success(queryAudioOutputs())
+                }
+                "setAudioOutput" -> {
+                    val route = call.argument<String>("route") ?: "speaker"
+                    result.success(applyAudioOutput(route))
+                }
+                "clearTransientCaches" -> {
+                    Thread {
+                        try {
+                            val openCache = File(cacheDir, "open_cache")
+                            if (openCache.exists()) {
+                                openCache.deleteRecursively()
+                            }
+                            runOnUiThread { result.success(true) }
+                        } catch (_: Throwable) {
+                            runOnUiThread { result.success(false) }
+                        }
+                    }.start()
                 }
                 "saveToDownloads" -> {
                     val srcPath = call.argument<String>("path")
@@ -268,6 +323,7 @@ class MainActivity : FlutterActivity() {
                     val srcPath = call.argument<String>("path")
                     val reqName = call.argument<String>("fileName")
                     val reqMime = call.argument<String>("mimeType")
+                    val forceChooser = call.argument<Boolean>("chooseApp") ?: false
                     if (srcPath.isNullOrBlank()) {
                         result.success(hashMapOf<String, Any?>("ok" to false, "error" to "Missing file path"))
                         return@setMethodCallHandler
@@ -320,6 +376,17 @@ class MainActivity : FlutterActivity() {
                                         true
                                     } catch (_: Throwable) {
                                         false
+                                    }
+                                }
+
+                                if (forceChooser && mime != "application/vnd.android.package-archive") {
+                                    val chooser = Intent.createChooser(primaryIntent, "Open $cleanName").apply {
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    if (tryStart(chooser)) {
+                                        result.success(hashMapOf<String, Any?>("ok" to true))
+                                        return@runOnUiThread
                                     }
                                 }
 
@@ -388,6 +455,213 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val actions = mutableListOf<RemoteAction>()
+                val muteIntent = Intent(this, P2pForegroundService::class.java).apply {
+                    action = P2pForegroundService.ACTION_TOGGLE_MUTE
+                }
+                val mutePi = PendingIntent.getService(
+                    this,
+                    201,
+                    muteIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                actions.add(
+                    RemoteAction(
+                        Icon.createWithResource(
+                            this,
+                            if (lastCallMuted) android.R.drawable.ic_btn_speak_now
+                            else android.R.drawable.ic_lock_silent_mode
+                        ),
+                        if (lastCallMuted) "Unmute" else "Mute",
+                        if (lastCallMuted) "Unmute microphone" else "Mute microphone",
+                        mutePi
+                    )
+                )
+
+                val endIntent = Intent(this, P2pForegroundService::class.java).apply {
+                    action = P2pForegroundService.ACTION_END_CALL
+                }
+                val endPi = PendingIntent.getService(
+                    this,
+                    202,
+                    endIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                actions.add(
+                    RemoteAction(
+                        Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                        "Hang Up",
+                        "End active call",
+                        endPi
+                    )
+                )
+                builder.setActions(actions)
+            } catch (_: Throwable) {
+            }
+        }
+        return builder.build()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        methodChannel?.invokeMethod("onPipModeChanged", isInPictureInPictureMode)
+    }
+
+    private fun queryAudioOutputs(): HashMap<String, Any?> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        var btAvailable = false
+        var btName: String? = null
+        var wiredAvailable = false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            for (d in devices) {
+                when (d.type) {
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_HEARING_AID -> {
+                        btAvailable = true
+                        val label = d.productName?.toString()?.trim()
+                        if (!label.isNullOrEmpty()) btName = label
+                    }
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET -> {
+                        wiredAvailable = true
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val activeDev = am.communicationDevice
+                if (activeDev != null) {
+                    activeAudioRoute = when (activeDev.type) {
+                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                        AudioDeviceInfo.TYPE_BLE_HEADSET,
+                        AudioDeviceInfo.TYPE_HEARING_AID -> "bluetooth"
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+                        else -> "earpiece"
+                    }
+                }
+            }
+        }
+
+        return hashMapOf(
+            "current" to activeAudioRoute,
+            "bluetoothAvailable" to btAvailable,
+            "bluetoothName" to btName,
+            "wiredAvailable" to wiredAvailable
+        )
+    }
+
+    private fun applyAudioOutput(route: String): HashMap<String, Any?> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        try {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+        } catch (_: Throwable) {
+        }
+
+        var applied = route
+        var error: String? = null
+
+        try {
+            when (route) {
+                "bluetooth" -> {
+                    var routed = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val btDev = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                        }
+                        if (btDev != null) {
+                            routed = am.setCommunicationDevice(btDev)
+                        }
+                    }
+                    if (!routed) {
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = false
+                        @Suppress("DEPRECATION")
+                        am.startBluetoothSco()
+                        @Suppress("DEPRECATION")
+                        am.isBluetoothScoOn = true
+                        val state = queryAudioOutputs()
+                        if (state["bluetoothAvailable"] != true) {
+                            applied = "earpiece"
+                            error = "No Bluetooth audio device connected"
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = false
+                    }
+                }
+                "speaker" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        am.clearCommunicationDevice()
+                        val speaker = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        }
+                        if (speaker != null) {
+                            am.setCommunicationDevice(speaker)
+                        }
+                    }
+                    try {
+                        @Suppress("DEPRECATION")
+                        am.stopBluetoothSco()
+                        @Suppress("DEPRECATION")
+                        am.isBluetoothScoOn = false
+                    } catch (_: Throwable) {
+                    }
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = true
+                }
+                else -> {
+                    applied = "earpiece"
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        am.clearCommunicationDevice()
+                        val wiredOrEar = am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        } ?: am.availableCommunicationDevices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                        }
+                        if (wiredOrEar != null) {
+                            am.setCommunicationDevice(wiredOrEar)
+                        }
+                    }
+                    try {
+                        @Suppress("DEPRECATION")
+                        am.stopBluetoothSco()
+                        @Suppress("DEPRECATION")
+                        am.isBluetoothScoOn = false
+                    } catch (_: Throwable) {
+                    }
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                }
+            }
+            activeAudioRoute = applied
+        } catch (t: Throwable) {
+            error = t.message
+        }
+
+        val info = queryAudioOutputs()
+        info["applied"] = activeAudioRoute
+        info["ok"] = (error == null)
+        if (error != null) info["error"] = error
+        return info
     }
 
     private fun sanitizeDisplayFileName(raw: String): String {
@@ -461,14 +735,11 @@ class MainActivity : FlutterActivity() {
 
     private fun getShareableContentUri(srcFile: File, cleanName: String): Uri {
         val authority = "$packageName.p2pfileprovider"
-        // Stage up to 150 MB into cacheDir/open_cache with clean filename (no timestamp prefix)
-        // so FileProvider works reliably across all Android OEMs and viewers show clean names.
         val maxStageBytes = 150L * 1024L * 1024L
         if (srcFile.length() > maxStageBytes && !cleanName.lowercase().endsWith(".apk")) {
             try {
                 return FileProvider.getUriForFile(this, authority, srcFile)
             } catch (_: Throwable) {
-                // Fall through to cache staging
             }
         }
         val openCacheRoot = File(cacheDir, "open_cache")

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/p2p_models.dart';
@@ -24,12 +25,22 @@ class _ChatTabState extends State<ChatTab> {
     '👏', '🤝', '✨', '🚀', '💯', '👌', '🤔', '😎', '🙌', '📍',
   ];
 
+  static const List<String> _quickReactions = [
+    '👍', '❤️', '😂', '🔥', '👏', '🎉',
+  ];
+
   final _inputCtrl = TextEditingController();
+  final _searchCtrl = TextEditingController();
+  final _clipboardCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   final _audioPlayer = AudioPlayer();
   StreamSubscription<void>? _playerCompleteSub;
   String? _playingId;
   bool _showEmojis = false;
+  bool _searching = false;
+  String _searchQuery = '';
+  bool _showClipboard = false;
+  ChatMessage? _replyingTo;
   int _lastMsgCount = 0;
 
   @override
@@ -46,9 +57,83 @@ class _ChatTabState extends State<ChatTab> {
   void dispose() {
     _playerCompleteSub?.cancel();
     _inputCtrl.dispose();
+    _searchCtrl.dispose();
+    _clipboardCtrl.dispose();
     _scrollCtrl.dispose();
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  void _showMessageActionsSheet(ChatMessage m) {
+    final c = widget.controller;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: _quickReactions.map((emoji) {
+                  final reacted =
+                      m.reactions[emoji]?.contains(c.myPeerId) ?? false;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      c.toggleReaction(m, emoji);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: reacted
+                            ? AppTheme.accent.withValues(alpha: 0.16)
+                            : (isDark ? AppTheme.inputDark : AppTheme.inputLight),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: reacted
+                              ? AppTheme.accent
+                              : Theme.of(context).dividerColor,
+                        ),
+                      ),
+                      child: Text(emoji, style: const TextStyle(fontSize: 20)),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.reply_rounded, size: 20),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _replyingTo = m);
+                },
+              ),
+              if (m.text.trim().isNotEmpty)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.copy_rounded, size: 20),
+                  title: const Text('Copy message'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(text: m.text));
+                    c.showToast('Copied to clipboard');
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _scrollToBottom() {
@@ -118,15 +203,23 @@ class _ChatTabState extends State<ChatTab> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final threadMsgs = c.messages
+    final rawThreadMsgs = c.messages
         .where((m) => m.thread == c.activeChatThread)
         .toList();
-    if (threadMsgs.length > _lastMsgCount) {
-      _lastMsgCount = threadMsgs.length;
-      _scrollToBottom();
-    } else if (threadMsgs.length < _lastMsgCount) {
-      _lastMsgCount = threadMsgs.length;
+    if (rawThreadMsgs.length > _lastMsgCount) {
+      _lastMsgCount = rawThreadMsgs.length;
+      if (_searchQuery.isEmpty) _scrollToBottom();
+    } else if (rawThreadMsgs.length < _lastMsgCount) {
+      _lastMsgCount = rawThreadMsgs.length;
     }
+    final q = _searchQuery.trim().toLowerCase();
+    final threadMsgs = q.isEmpty
+        ? rawThreadMsgs
+        : rawThreadMsgs.where((m) {
+            return m.text.toLowerCase().contains(q) ||
+                m.senderName.toLowerCase().contains(q) ||
+                (m.fileName ?? '').toLowerCase().contains(q);
+          }).toList();
     final typingNames = c.typingNamesForThread(c.activeChatThread);
 
     final threadOffers = c.incomingFileOffers
@@ -148,50 +241,320 @@ class _ChatTabState extends State<ChatTab> {
 
     return Column(
       children: [
-        // Thread selector pills (Room + Direct DMs) with explicit light/dark contrast
-        SizedBox(
+        // Thread selector + Search + Quick Clipboard toolbar
+        Container(
           height: 52,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: Theme.of(context).dividerColor),
+            ),
+          ),
+          child: Row(
             children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: _ThreadPill(
-                  label: 'Room Chat',
-                  selected: c.activeChatThread == 'room',
-                  isDark: isDark,
-                  hasAlert: roomHasOffer,
-                  onTap: () {
-                    c.activeChatThread = 'room';
-                    setState(() {});
-                  },
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _ThreadPill(
+                        label: 'Room Chat',
+                        selected: c.activeChatThread == 'room',
+                        isDark: isDark,
+                        hasAlert: roomHasOffer,
+                        onTap: () {
+                          c.activeChatThread = 'room';
+                          setState(() => _replyingTo = null);
+                        },
+                      ),
+                    ),
+                    ...c.peers.values.map((p) {
+                      final peerHasOffer =
+                          c.incomingFileOffers.any((o) => o.thread == p.id);
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: _ThreadPill(
+                          label: 'DM: ${p.name}',
+                          selected: c.activeChatThread == p.id,
+                          isDark: isDark,
+                          hasAlert: peerHasOffer,
+                          dotColor: p.isConnected
+                              ? AppTheme.peerColor(p.id, isDark: isDark)
+                              : (isDark
+                                  ? const Color(0xFFFBBF24)
+                                  : const Color(0xFFB45309)),
+                          onTap: () {
+                            c.activeChatThread = p.id;
+                            setState(() => _replyingTo = null);
+                          },
+                        ),
+                      );
+                    }),
+                  ],
                 ),
               ),
-              ...c.peers.values.map((p) {
-                final peerHasOffer =
-                    c.incomingFileOffers.any((o) => o.thread == p.id);
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: _ThreadPill(
-                    label: 'DM: ${p.name}',
-                    selected: c.activeChatThread == p.id,
-                    isDark: isDark,
-                    hasAlert: peerHasOffer,
-                    dotColor: p.isConnected
-                        ? AppTheme.peerColor(p.id, isDark: isDark)
-                        : (isDark
-                            ? const Color(0xFFFBBF24)
-                            : const Color(0xFFB45309)),
-                    onTap: () {
-                      c.activeChatThread = p.id;
-                      setState(() {});
-                    },
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Quick Clipboard',
+                onPressed: () =>
+                    setState(() => _showClipboard = !_showClipboard),
+                icon: Badge(
+                  isLabelVisible: c.clipboardSnippets.isNotEmpty,
+                  smallSize: 7,
+                  backgroundColor: AppTheme.accent,
+                  child: Icon(
+                    Icons.content_paste_go_rounded,
+                    size: 19,
+                    color: _showClipboard ? AppTheme.accentText(isDark) : null,
                   ),
-                );
-              }),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Search messages',
+                onPressed: () {
+                  setState(() {
+                    _searching = !_searching;
+                    if (!_searching) {
+                      _searchCtrl.clear();
+                      _searchQuery = '';
+                    }
+                  });
+                },
+                icon: Icon(
+                  _searching ? Icons.search_off_rounded : Icons.search_rounded,
+                  size: 20,
+                  color: _searching ? AppTheme.accentText(isDark) : null,
+                ),
+              ),
+              const SizedBox(width: 4),
             ],
           ),
+        ),
+
+        // Search input bar
+        AnimatedSize(
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
+          child: !_searching
+              ? const SizedBox.shrink()
+              : Container(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                  decoration: BoxDecoration(
+                    color: isDark ? AppTheme.cardDark : Colors.white,
+                    border: Border(
+                      bottom: BorderSide(color: Theme.of(context).dividerColor),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.search_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                            hintText: 'Search messages or files…',
+                            isDense: true,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            filled: false,
+                            contentPadding: EdgeInsets.symmetric(vertical: 6),
+                          ),
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                        ),
+                      ),
+                      if (q.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Text(
+                            '${threadMsgs.length}',
+                            style: AppTheme.monoStyle(
+                              context,
+                              fontSize: 11.5,
+                              color: subtleText,
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {
+                            _searchQuery = '';
+                            _searching = false;
+                          });
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+
+        // Shared Quick Clipboard strip
+        AnimatedSize(
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
+          child: !_showClipboard
+              ? const SizedBox.shrink()
+              : Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                  decoration: BoxDecoration(
+                    color: isDark ? AppTheme.cardDark : Colors.white,
+                    border: Border(
+                      bottom: BorderSide(color: Theme.of(context).dividerColor),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.content_paste_rounded,
+                            size: 15,
+                            color: AppTheme.accentText(isDark),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Quick Clipboard',
+                            style: AppTheme.headingStyle(context, fontSize: 12.5),
+                          ),
+                          const Spacer(),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () async {
+                              final data =
+                                  await Clipboard.getData(Clipboard.kTextPlain);
+                              final txt = data?.text?.trim() ?? '';
+                              if (txt.isEmpty) {
+                                c.showToast('Device clipboard is empty');
+                                return;
+                              }
+                              c.sendClipboardSnippet(txt);
+                            },
+                            icon: const Icon(Icons.paste_rounded, size: 14),
+                            label: const Text(
+                              'Paste & Share',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _clipboardCtrl,
+                              style: const TextStyle(fontSize: 12.5),
+                              decoration: const InputDecoration(
+                                hintText: 'Share code, URL or snippet…',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                              ),
+                              onSubmitted: (v) {
+                                c.sendClipboardSnippet(v);
+                                _clipboardCtrl.clear();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                            ),
+                            onPressed: () {
+                              c.sendClipboardSnippet(_clipboardCtrl.text);
+                              _clipboardCtrl.clear();
+                            },
+                            child: const Text('Send', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      if (c.clipboardSnippets.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 54,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: c.clipboardSnippets.length,
+                            separatorBuilder: (_, __) => const SizedBox(width: 8),
+                            itemBuilder: (_, idx) {
+                              final s = c.clipboardSnippets[idx];
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  Clipboard.setData(ClipboardData(text: s.text));
+                                  c.showToast('Snippet copied to clipboard');
+                                },
+                                child: Container(
+                                  width: 210,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? AppTheme.inputDark
+                                        : AppTheme.inputLight,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: Theme.of(context).dividerColor,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        s.isSelf ? 'You · tap to copy' : '${s.senderName} · tap to copy',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: subtleText,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        s.text,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppTheme.monoStyle(
+                                          context,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
         ),
 
         Expanded(
@@ -255,16 +618,36 @@ class _ChatTabState extends State<ChatTab> {
                     final m = threadMsgs[i];
                     return _MessageEntrance(
                       key: ValueKey<String>('msg:${m.id}'),
-                      child: Align(
-                        alignment: m.isSelf
-                            ? Alignment.centerRight
-                            : Alignment.centerLeft,
-                        child: Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(12),
-                        constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.78,
+                      child: Dismissible(
+                        key: ValueKey<String>('swipe:${m.id}'),
+                        direction: DismissDirection.startToEnd,
+                        confirmDismiss: (_) async {
+                          setState(() => _replyingTo = m);
+                          return false;
+                        },
+                        background: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 16),
+                            child: Icon(
+                              Icons.reply_rounded,
+                              size: 20,
+                              color: AppTheme.accentText(isDark),
+                            ),
+                          ),
                         ),
+                        child: GestureDetector(
+                          onLongPress: () => _showMessageActionsSheet(m),
+                          child: Align(
+                            alignment: m.isSelf
+                                ? Alignment.centerRight
+                                : Alignment.centerLeft,
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.all(12),
+                              constraints: BoxConstraints(
+                                maxWidth: MediaQuery.of(context).size.width * 0.78,
+                              ),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.only(
                             topLeft: const Radius.circular(16),
@@ -323,6 +706,46 @@ class _ChatTabState extends State<ChatTab> {
                               ],
                             ),
                             const SizedBox(height: 4),
+                            if (m.replyToPreview != null &&
+                                m.replyToPreview!.isNotEmpty)
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.05)
+                                      : Colors.black.withValues(alpha: 0.04),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: AppTheme.accent,
+                                      width: 2.5,
+                                    ),
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      m.replyToSender ?? 'Reply',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.accentText(isDark),
+                                      ),
+                                    ),
+                                    Text(
+                                      m.replyToPreview!,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: subtleText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             if (m.kind == ChatMessageKind.text)
                               Text(m.text)
                             else if (m.kind == ChatMessageKind.voiceNote)
@@ -509,9 +932,52 @@ class _ChatTabState extends State<ChatTab> {
                                   ],
                                 ],
                               ),
+                            if (m.reactions.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 4,
+                                children: m.reactions.entries.map((e) {
+                                  final mine = e.value.contains(c.myPeerId);
+                                  return InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => c.toggleReaction(m, e.key),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: mine
+                                            ? AppTheme.accent
+                                                .withValues(alpha: 0.16)
+                                            : (isDark
+                                                ? AppTheme.inputDark
+                                                : AppTheme.inputLight),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: mine
+                                              ? AppTheme.accent
+                                              : Theme.of(context).dividerColor,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '${e.key} ${e.value.length}',
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
                           ],
                         ),
                       ),
+                    ),
+                    ),
                     ),
                     );
                   },
@@ -590,10 +1056,14 @@ class _ChatTabState extends State<ChatTab> {
                                       ),
                                     ),
                                     Text(
-                                      'Direct stream · saves to device',
+                                      offer.existingPartialBytes > 0
+                                          ? 'Resume cached (${AppTheme.formatBytes(offer.existingPartialBytes)} saved)'
+                                          : 'Direct stream · saves to device',
                                       style: TextStyle(
                                         fontSize: 10.5,
-                                        color: subtleText,
+                                        color: offer.existingPartialBytes > 0
+                                            ? AppTheme.accentText(isDark)
+                                            : subtleText,
                                       ),
                                     ),
                                   ],
@@ -626,7 +1096,11 @@ class _ChatTabState extends State<ChatTab> {
                                 ),
                                 onPressed: () =>
                                     c.acceptIncomingFileOffer(offer),
-                                child: const Text('Accept'),
+                                child: Text(
+                                  offer.existingPartialBytes > 0
+                                      ? 'Resume'
+                                      : 'Accept',
+                                ),
                               ),
                             ],
                           ),
@@ -688,6 +1162,20 @@ class _ChatTabState extends State<ChatTab> {
                                       ),
                                       onPressed: () => c.cancelFileTransfer(t),
                                       child: const Text('Cancel'),
+                                    ),
+                                  if (isFailed && t.canResume)
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor:
+                                            AppTheme.accentText(isDark),
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                      ),
+                                      onPressed: () => c.resumeFailedTransfer(t),
+                                      child: const Text('Resume'),
                                     ),
                                   if (isFailed)
                                     IconButton(
@@ -800,6 +1288,68 @@ class _ChatTabState extends State<ChatTab> {
                 ),
         ),
 
+        // Reply preview bar
+        AnimatedSize(
+          duration: AppTheme.motionDuration(context),
+          curve: AppTheme.snappyCurve,
+          child: _replyingTo == null
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
+                    decoration: BoxDecoration(
+                      color: isDark ? AppTheme.cardDark : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppTheme.accent.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.reply_rounded,
+                          size: 16,
+                          color: AppTheme.accentText(isDark),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Replying to ${_replyingTo!.senderName}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.accentText(isDark),
+                                ),
+                              ),
+                              Text(
+                                _replyingTo!.kind == ChatMessageKind.text
+                                    ? _replyingTo!.text
+                                    : (_replyingTo!.fileName ?? 'Attachment'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: subtleText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => setState(() => _replyingTo = null),
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+
         // Clean Hairline-Bordered Docked Composer Bar
         SafeArea(
           top: false,
@@ -869,8 +1419,11 @@ class _ChatTabState extends State<ChatTab> {
                       ),
                       onChanged: (v) => c.notifyTyping(v.trim().isNotEmpty),
                       onSubmitted: (v) {
-                        c.sendChatMessage(v);
+                        c.sendChatMessage(v, replyTo: _replyingTo);
                         _inputCtrl.clear();
+                        if (_replyingTo != null) {
+                          setState(() => _replyingTo = null);
+                        }
                       },
                     ),
                   ),
@@ -881,9 +1434,12 @@ class _ChatTabState extends State<ChatTab> {
                       foregroundColor: primaryFg,
                     ),
                     onPressed: () {
-                      c.sendChatMessage(_inputCtrl.text);
+                      c.sendChatMessage(_inputCtrl.text, replyTo: _replyingTo);
                       _inputCtrl.clear();
-                      if (_showEmojis) setState(() => _showEmojis = false);
+                      setState(() {
+                        _replyingTo = null;
+                        _showEmojis = false;
+                      });
                     },
                     icon: Icon(
                       Icons.arrow_upward_rounded,

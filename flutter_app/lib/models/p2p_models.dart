@@ -244,6 +244,48 @@ extension VideoQualityPresetX on VideoQualityPreset {
   }
 }
 
+enum AudioOutputRoute { speaker, earpiece, bluetooth }
+
+extension AudioOutputRouteX on AudioOutputRoute {
+  String get id => switch (this) {
+        AudioOutputRoute.speaker => 'speaker',
+        AudioOutputRoute.earpiece => 'earpiece',
+        AudioOutputRoute.bluetooth => 'bluetooth',
+      };
+
+  String get label => switch (this) {
+        AudioOutputRoute.speaker => 'Speaker',
+        AudioOutputRoute.earpiece => 'Earpiece',
+        AudioOutputRoute.bluetooth => 'Bluetooth',
+      };
+
+  static AudioOutputRoute fromId(String? id) => switch (id) {
+        'earpiece' => AudioOutputRoute.earpiece,
+        'bluetooth' => AudioOutputRoute.bluetooth,
+        _ => AudioOutputRoute.speaker,
+      };
+}
+
+class CallStatsSnapshot {
+  final double outKbps;
+  final double inKbps;
+  final int rttMs;
+  final double packetLossPct;
+  final String resolution;
+  final String routeLabel;
+  final DateTime updatedAt;
+
+  const CallStatsSnapshot({
+    this.outKbps = 0,
+    this.inKbps = 0,
+    this.rttMs = 0,
+    this.packetLossPct = 0,
+    this.resolution = '',
+    this.routeLabel = '',
+    required this.updatedAt,
+  });
+}
+
 enum PeerTransportType {
   webrtcInternet,
   webrtcLan,
@@ -263,6 +305,7 @@ class PeerInfo {
   bool screenSharing;
   bool supportsRtcSignal;
   bool supportsBinFile;
+  bool supportsResume;
   int latencyMs;
   String? ipFamily; // 'IPv6' or 'IPv4'
   String? candidateType; // 'host', 'srflx', 'prflx', 'relay'
@@ -283,6 +326,7 @@ class PeerInfo {
     this.screenSharing = false,
     this.supportsRtcSignal = true,
     this.supportsBinFile = true,
+    this.supportsResume = false,
     this.latencyMs = 0,
     this.ipFamily,
     this.candidateType,
@@ -298,7 +342,8 @@ class PeerInfo {
       nearbyEndpointId != null;
 
   String get initials {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final parts =
+        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
     return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
@@ -346,6 +391,10 @@ class ChatMessage {
   final String? localFilePath;
   final String? textPreview;
   final String? transferId;
+  final String? replyToId;
+  final String? replyToSender;
+  final String? replyToPreview;
+  final Map<String, Set<String>> reactions; // emoji -> Set<peerId>
 
   ChatMessage({
     required this.id,
@@ -362,6 +411,29 @@ class ChatMessage {
     this.localFilePath,
     this.textPreview,
     this.transferId,
+    this.replyToId,
+    this.replyToSender,
+    this.replyToPreview,
+    Map<String, Set<String>>? reactions,
+  })  : timestamp = timestamp ?? DateTime.now(),
+        reactions = reactions ?? <String, Set<String>>{};
+}
+
+class ClipboardSnippet {
+  final String id;
+  final String text;
+  final String senderId;
+  final String senderName;
+  final bool isSelf;
+  final DateTime timestamp;
+
+  ClipboardSnippet({
+    required this.id,
+    required this.text,
+    required this.senderId,
+    required this.senderName,
+    required this.isSelf,
+    DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now();
 }
 
@@ -393,6 +465,10 @@ class FileTransferItem {
   int transferredBytes;
   double speedBps;
   String? localPath;
+  String? partialPath;
+  String? sourcePath;
+  bool canResume;
+  bool peerSupportsResume;
   String? errorMessage;
   final DateTime createdAt;
 
@@ -411,6 +487,10 @@ class FileTransferItem {
     this.transferredBytes = 0,
     this.speedBps = 0,
     this.localPath,
+    this.partialPath,
+    this.sourcePath,
+    this.canResume = false,
+    this.peerSupportsResume = false,
     this.errorMessage,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
@@ -440,6 +520,26 @@ class LocationPin {
     required this.lat,
     required this.lng,
     required this.accuracy,
+    required this.updatedAt,
+    required this.isSelf,
+  });
+}
+
+class MeetupPin {
+  final double lat;
+  final double lng;
+  final String label;
+  final String setById;
+  final String setByName;
+  final DateTime updatedAt;
+  final bool isSelf;
+
+  const MeetupPin({
+    required this.lat,
+    required this.lng,
+    required this.label,
+    required this.setById,
+    required this.setByName,
     required this.updatedAt,
     required this.isSelf,
   });
@@ -636,6 +736,9 @@ class PendingFileOffer {
   final int size;
   final TransferChannelKind channelKind;
   final Uint8List? inlineSmallBytes;
+  final bool peerSupportsResume;
+  final int existingPartialBytes;
+  final String? existingPartialPath;
 
   PendingFileOffer({
     required this.transferId,
@@ -647,5 +750,8 @@ class PendingFileOffer {
     required this.size,
     required this.channelKind,
     this.inlineSmallBytes,
+    this.peerSupportsResume = false,
+    this.existingPartialBytes = 0,
+    this.existingPartialPath,
   });
 }

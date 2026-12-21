@@ -64,6 +64,34 @@ class _FileShareTabState extends State<FileShareTab> {
     }
   }
 
+  Future<void> _pickFolderZip() async {
+    try {
+      final dirPath = await FilePicker.platform.getDirectoryPath();
+      if (dirPath == null || dirPath.isEmpty) return;
+      await widget.controller.sendBundledZipToRoomOrPeer(
+        folderPath: dirPath,
+        thread: _targetPeerOrRoom,
+      );
+    } catch (_) {
+      widget.controller.showToast('Could not access selected folder.');
+    }
+  }
+
+  Future<void> _pickMultiZip() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (res == null) return;
+      final paths = res.files.map((f) => f.path).whereType<String>().toList();
+      if (paths.isEmpty) return;
+      await widget.controller.sendBundledZipToRoomOrPeer(
+        filePaths: paths,
+        thread: _targetPeerOrRoom,
+      );
+    } catch (_) {
+      widget.controller.showToast('Could not bundle selected files.');
+    }
+  }
+
   String _guessMime(String name) => widget.controller.inferMimeType(name);
 
   String _statusLabel(TransferStatus s) => switch (s) {
@@ -357,6 +385,32 @@ class _FileShareTabState extends State<FileShareTab> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _pickFolderZip,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(42),
+                        ),
+                        icon: const Icon(Icons.folder_zip_outlined, size: 17),
+                        label: const Text('Folder → .zip'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _pickMultiZip,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(42),
+                        ),
+                        icon: const Icon(Icons.archive_outlined, size: 17),
+                        label: const Text('Files → .zip'),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -386,22 +440,44 @@ class _FileShareTabState extends State<FileShareTab> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${AppTheme.formatBytes(offer.size)} · Streams directly to device',
+                        offer.existingPartialBytes > 0
+                            ? '${AppTheme.formatBytes(offer.size)} · Cached ${AppTheme.formatBytes(offer.existingPartialBytes)} ready to resume'
+                            : '${AppTheme.formatBytes(offer.size)} · Streams directly to device',
                         style: AppTheme.monoStyle(
                           context,
                           fontSize: 11.5,
-                          color: muted,
+                          color: offer.existingPartialBytes > 0
+                              ? AppTheme.accentText(isDark)
+                              : muted,
                         ),
                       ),
                       const SizedBox(height: 12),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
                         children: [
                           FilledButton.icon(
                             onPressed: () => c.acceptIncomingFileOffer(offer),
-                            icon: const Icon(Icons.download_rounded, size: 17),
-                            label: const Text('Accept & Save'),
+                            icon: Icon(
+                              offer.existingPartialBytes > 0
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.download_rounded,
+                              size: 17,
+                            ),
+                            label: Text(
+                              offer.existingPartialBytes > 0
+                                  ? 'Resume (${AppTheme.formatBytes(offer.existingPartialBytes)})'
+                                  : 'Accept & Save',
+                            ),
                           ),
-                          const SizedBox(width: 8),
+                          if (offer.existingPartialBytes > 0)
+                            OutlinedButton(
+                              onPressed: () => c.acceptIncomingFileOffer(
+                                offer,
+                                resumeFromCache: false,
+                              ),
+                              child: const Text('Start over'),
+                            ),
                           TextButton(
                             onPressed: () => c.declineIncomingFileOffer(offer),
                             child: const Text('Decline'),
@@ -531,6 +607,16 @@ class _FileShareTabState extends State<FileShareTab> {
                             child: Text(isApk ? 'Install' : 'Open'),
                           ),
                         ],
+                        if (isFailed && t.canResume)
+                          TextButton.icon(
+                            onPressed: () => c.resumeFailedTransfer(t),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppTheme.accentText(isDark),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                            label: const Text('Resume'),
+                          ),
                         if (t.status == TransferStatus.transferring ||
                             (t.status == TransferStatus.pendingOffer &&
                                 t.direction == TransferDirection.sending))
@@ -657,7 +743,7 @@ class _FileShareTabState extends State<FileShareTab> {
                             ),
                           ),
                           IconButton(
-                            tooltip: isApk ? 'Install APK' : 'Open file',
+                            tooltip: isApk ? 'Install APK' : 'Open in default viewer',
                             constraints: const BoxConstraints(
                               minWidth: 40,
                               minHeight: 40,
@@ -674,6 +760,21 @@ class _FileShareTabState extends State<FileShareTab> {
                               mimeType: mime,
                             ),
                           ),
+                          if (!isApk)
+                            IconButton(
+                              tooltip: 'Choose app to open',
+                              constraints: const BoxConstraints(
+                                minWidth: 36,
+                                minHeight: 40,
+                              ),
+                              icon: const Icon(Icons.apps_rounded, size: 17),
+                              onPressed: () => c.openReceivedFile(
+                                fp,
+                                fileName: name,
+                                mimeType: mime,
+                                chooseApp: true,
+                              ),
+                            ),
                           IconButton(
                             tooltip: 'Share',
                             constraints: const BoxConstraints(

@@ -12,6 +12,7 @@ Future<bool> showLeaveRoomConfirmDialog(
   required bool inCall,
   required bool sharingLocation,
   required int activeTransfers,
+  bool ephemeralMode = false,
 }) async {
   final activeItems = <String>[
     if (inCall) 'Active call',
@@ -99,7 +100,9 @@ Future<bool> showLeaveRoomConfirmDialog(
                         ),
                         const SizedBox(height: 14),
                         Text(
-                          'Any active call, unsent messages, and live location sharing will stop immediately.',
+                          ephemeralMode
+                              ? 'Ephemeral mode is ON: chat history, shared clipboard snippets, pins, and unsaved cache files will be wiped immediately.'
+                              : 'Any active call, unsent messages, and live location sharing will stop immediately.',
                           style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
                                 fontSize: 13.5,
                                 color: isDark
@@ -129,6 +132,43 @@ Future<bool> showLeaveRoomConfirmDialog(
                                 fontWeight: FontWeight.w600,
                                 color: Color(0xFFEF4444),
                               ),
+                            ),
+                          ),
+                        ],
+                        if (ephemeralMode) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.accent.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppTheme.accent.withValues(alpha: 0.28),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.auto_delete_outlined,
+                                  size: 15,
+                                  color: AppTheme.accentText(isDark),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Ephemeral cleanup active on exit',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.accentText(isDark),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
