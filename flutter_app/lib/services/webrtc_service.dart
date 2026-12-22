@@ -163,6 +163,9 @@ class WebRtcService {
   bool isPeerDataOpen(String peerId) =>
       _sessions[peerId]?.chatDc?.state == RTCDataChannelState.RTCDataChannelOpen;
 
+  bool isPeerFileDataOpen(String peerId) =>
+      _sessions[peerId]?.fileDc?.state == RTCDataChannelState.RTCDataChannelOpen;
+
   Future<void> ensurePeerConnection(
     String peerId, {
     required bool initiator,
@@ -1812,6 +1815,20 @@ class WebRtcService {
     if (session == null ||
         fileDc == null ||
         fileDc.state != RTCDataChannelState.RTCDataChannelOpen) {
+      onTransferProgress?.call(
+        transferId,
+        peerId,
+        fileName,
+        mimeType,
+        scope == 'dm' ? peerId : 'room',
+        startOffset,
+        totalBytes,
+        0,
+        false,
+        false,
+        filePath,
+        'Peer file data channel is not open yet',
+      );
       return false;
     }
 

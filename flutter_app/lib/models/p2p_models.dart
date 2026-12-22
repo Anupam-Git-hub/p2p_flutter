@@ -354,24 +354,52 @@ class DiscoveredNearbyDevice {
   final String endpointId;
   final String peerId;
   final String displayName;
-  final String mediumLabel; // "Bluetooth / Wi-Fi Direct" or "Same Wi-Fi / Hotspot"
+  final String roomTag;
+  final String mediumLabel; // "Bluetooth · Wi-Fi Direct" or "Same Wi-Fi / Hotspot"
   final bool isLanPeer;
   final String? host;
   final int? port;
-  bool connecting;
+  DateTime lastSeenAt;
+  bool connecting; // waiting for remote accept
   bool connected;
+  String? lastError;
 
   DiscoveredNearbyDevice({
     required this.endpointId,
     required this.peerId,
     required this.displayName,
+    this.roomTag = '',
     required this.mediumLabel,
     this.isLanPeer = false,
     this.host,
     this.port,
+    DateTime? lastSeenAt,
     this.connecting = false,
     this.connected = false,
-  });
+    this.lastError,
+  }) : lastSeenAt = lastSeenAt ?? DateTime.now();
+}
+
+class IncomingNearbyPairRequest {
+  final String requestId; // Nearby endpointId or 'lan:$peerId'
+  final String peerId;
+  final String peerName;
+  final String roomTag;
+  final String mediumLabel;
+  final bool isLan;
+  final String? authToken;
+  final DateTime requestedAt;
+
+  IncomingNearbyPairRequest({
+    required this.requestId,
+    required this.peerId,
+    required this.peerName,
+    this.roomTag = '',
+    required this.mediumLabel,
+    required this.isLan,
+    this.authToken,
+    DateTime? requestedAt,
+  }) : requestedAt = requestedAt ?? DateTime.now();
 }
 
 enum ChatMessageKind { text, file, voiceNote, system }

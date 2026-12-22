@@ -122,15 +122,25 @@ class SignalingService {
       await _connectMqttBrokers();
     } else if (mode == SignalingMode.nearby) {
       status = 'connecting';
-      statusDetail = 'Scanning Bluetooth, Wi-Fi Direct & Hotspot...';
+      statusDetail = 'Starting Bluetooth, Wi-Fi Direct & Hotspot radar...';
       onStatusChanged?.call();
+      nearby.onStatusLog = (msg) {
+        statusDetail = msg;
+        onStatusChanged?.call();
+      };
       await nearby.start(
         myPeerId: _myPeerId,
         myName: _myName,
         roomName: _room,
       );
       status = 'connected';
-      statusDetail = 'Nearby Radar active (Bluetooth · Wi-Fi · Hotspot)';
+      if (nearby.radioError != null) {
+        statusDetail = nearby.radioError;
+      } else if (!nearby.isAdvertising && !nearby.isDiscovering) {
+        statusDetail = 'Wi-Fi / Hotspot LAN active (Bluetooth radar inactive)';
+      } else {
+        statusDetail = 'Searching Bluetooth · Wi-Fi Direct · Hotspot LAN';
+      }
       onStatusChanged?.call();
     } else {
       status = 'connected';

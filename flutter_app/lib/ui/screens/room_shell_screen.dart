@@ -37,14 +37,24 @@ class RoomShellScreen extends StatefulWidget {
   State<RoomShellScreen> createState() => _RoomShellScreenState();
 }
 
-class _RoomShellScreenState extends State<RoomShellScreen> {
+class _RoomShellScreenState extends State<RoomShellScreen>
+    with WidgetsBindingObserver {
   final GlobalKey _callTabKey = GlobalKey();
   AppController get controller => widget.controller;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _bindPipCallback();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        controller.signalingMode == SignalingMode.nearby) {
+      unawaited(controller.refreshNearbyReadiness(restartIfReadyNow: true));
+    }
   }
 
   @override
@@ -58,6 +68,7 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (widget.controller.onEnterPipCloseOverlays != null) {
       widget.controller.onEnterPipCloseOverlays = null;
     }
@@ -793,6 +804,136 @@ class _RoomShellScreenState extends State<RoomShellScreen> {
                             ),
                           ),
                           child: const Text('Play'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              for (final req in c.incomingNearbyPairs)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                  child: GlassSurface(
+                    blur: 12,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    tint: AppTheme.accent.withValues(alpha: 0.14),
+                    borderColor: AppTheme.accent.withValues(alpha: 0.40),
+                    child: Row(
+                      children: [
+                        Icon(
+                          req.isLan
+                              ? Icons.wifi_tethering_rounded
+                              : Icons.bluetooth_connected_rounded,
+                          color: AppTheme.accentText(isDark),
+                          size: 20,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${req.peerName} wants to pair',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                              Text(
+                                [
+                                  req.mediumLabel,
+                                  if (req.authToken != null &&
+                                      req.authToken!.isNotEmpty)
+                                    'Code ${req.authToken}',
+                                  if (req.roomTag.isNotEmpty &&
+                                      req.roomTag != c.roomName)
+                                    'Room: ${req.roomTag}',
+                                ].join(' · '),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              c.declineNearbyPairRequest(req.requestId),
+                          child: const Text('Decline'),
+                        ),
+                        FilledButton(
+                          onPressed: () =>
+                              c.acceptNearbyPairRequest(req.requestId),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.accent,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 8,
+                            ),
+                          ),
+                          child: const Text('Accept'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              if (c.permissionSettingsPrompt != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                  child: GlassSurface(
+                    blur: 14,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusCard),
+                    padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+                    tint: AppTheme.danger.withValues(alpha: isDark ? 0.16 : 0.1),
+                    borderColor: AppTheme.danger.withValues(alpha: 0.4),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.settings_outlined,
+                          size: 16,
+                          color: AppTheme.danger,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            c.permissionSettingsPrompt!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton(
+                          onPressed: c.dismissPermissionSettingsPrompt,
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          child: const Text('Dismiss'),
+                        ),
+                        const SizedBox(width: 4),
+                        FilledButton(
+                          onPressed: c.openDeviceAppSettings,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.danger,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: const Size(0, 30),
+                          ),
+                          child: const Text('Settings'),
                         ),
                       ],
                     ),

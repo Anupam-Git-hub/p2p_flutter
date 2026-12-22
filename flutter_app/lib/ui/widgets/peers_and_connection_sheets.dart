@@ -112,6 +112,7 @@ class _ConnectedPeersSheet extends StatelessWidget {
               });
             final connectedCount = peers.where((p) => p.isConnected).length;
             final isManual = controller.signalingMode == SignalingMode.manual;
+            final isNearby = controller.signalingMode == SignalingMode.nearby;
             final mutedColor =
                 isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
 
@@ -298,9 +299,11 @@ class _ConnectedPeersSheet extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            isManual
-                                ? 'No connected peers yet. Pair directly via QR or code to connect, or practice against the local bot.'
-                                : 'No connected peers in this room yet. Share the invite link to connect live, or practice against the local bot.',
+                            isNearby
+                                ? 'No paired devices yet. Open Nearby Radar to search available phones, tap Pair, and accept on the other device.'
+                                : (isManual
+                                    ? 'No connected peers yet. Pair directly via QR or code to connect, or practice against the local bot.'
+                                    : 'No connected peers in this room yet. Share the invite link to connect live, or practice against the local bot.'),
                             style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                                   fontSize: 12.8,
                                   color: Theme.of(ctx).colorScheme.onSurface,
@@ -314,20 +317,26 @@ class _ConnectedPeersSheet extends StatelessWidget {
                               FilledButton.icon(
                                 onPressed: () {
                                   Navigator.pop(ctx);
-                                  if (isManual) {
+                                  if (isNearby) {
+                                    controller.setTab(0);
+                                  } else if (isManual) {
                                     onOpenQrPair();
                                   } else {
                                     onOpenShare();
                                   }
                                 },
                                 icon: Icon(
-                                  isManual
-                                      ? Icons.qr_code_2_rounded
-                                      : Icons.share_outlined,
+                                  isNearby
+                                      ? Icons.radar_rounded
+                                      : (isManual
+                                          ? Icons.qr_code_2_rounded
+                                          : Icons.share_outlined),
                                   size: 16,
                                 ),
                                 label: Text(
-                                  isManual ? 'Pair peer' : 'Share invite',
+                                  isNearby
+                                      ? 'Open Nearby Radar'
+                                      : (isManual ? 'Pair peer' : 'Share invite'),
                                 ),
                               ),
                               OutlinedButton.icon(
@@ -991,8 +1000,28 @@ class _ConnectionMethodsSheet extends StatelessWidget {
                       subtitle:
                           'Bluetooth · Wi-Fi Direct · Hotspot · Same Wi-Fi LAN',
                       trailing:
-                          '${sig.nearby.discovered.length} found · $linkedCount linked',
+                          '${sig.nearby.discovered.length} available · $linkedCount paired',
                       trailingColor: _dotColor(sig.status, isDark),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            controller.setTab(0);
+                          },
+                          icon: const Icon(Icons.radar_rounded, size: 15),
+                          label: const Text('Open Nearby Radar'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => controller.rescanNearby(),
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('Rescan'),
+                        ),
+                      ],
                     ),
                   ],
 

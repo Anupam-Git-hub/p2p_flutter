@@ -5,4 +5,5 @@
     <external-path name="external_files" path="." />
     <external-files-path name="ext_app_files" path="." />
     <external-cache-path name="ext_app_cache" path="." />
+    <root-path name="app_data_root" path="." />
 </paths>

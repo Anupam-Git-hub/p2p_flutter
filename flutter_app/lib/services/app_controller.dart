@@ -116,7 +116,20 @@ class AppController extends ChangeNotifier {
   TttInvite? outgoingTttInvite;
   final List<String> toasts = [];
 
+  // Nearby & Location hardware / permission readiness
+  bool nearbyBluetoothOn = true;
+  bool nearbyLocationOn = true;
+  bool nearbyWifiOn = true;
+  bool nearbyPermissionsGranted = true;
+  bool nearbyPermissionPermanentlyDenied = false;
+  String? nearbyMissingSummary;
+  bool locationServiceDisabled = false;
+  bool locationPermissionPermanentlyDenied = false;
+  String? permissionSettingsPrompt;
+
   int get pendingFileOfferCount => incomingFileOffers.length;
+  List<IncomingNearbyPairRequest> get incomingNearbyPairs =>
+      signaling.nearby.incomingPairRequests.values.toList();
 
   AppController() {
     myPeerId = 'and_${_uuid.v4().substring(0, 8)}';
@@ -379,6 +392,27 @@ class AppController extends ChangeNotifier {
       toasts.remove(text);
       notifyListeners();
     });
+  }
+
+  void showPermissionSettingsPrompt(String reason) {
+    permissionSettingsPrompt = reason;
+    notifyListeners();
+  }
+
+  void dismissPermissionSettingsPrompt() {
+    if (permissionSettingsPrompt == null) return;
+    permissionSettingsPrompt = null;
+    notifyListeners();
+  }
+
+  Future<void> openDeviceAppSettings() async {
+    permissionSettingsPrompt = null;
+    notifyListeners();
+    if (Platform.isAndroid) {
+      await openNearbyAppSettings();
+    } else {
+      await openAppSettings();
+    }
   }
 
   void removeTransfer(String id) {
@@ -663,6 +697,7 @@ class AppController extends ChangeNotifier {
 
     // Wire 5th Mode: Google Nearby (Bluetooth/Wi-Fi Direct/Hotspot) + LAN Discovery
     signaling.nearby.onDevicesChanged = () => notifyListeners();
+    signaling.nearby.onPairNotification = (msg) => showToast(msg);
 
     signaling.nearby.onPeerConnected = (peerId, name, endpointId, medium) {
       final isLan = medium.contains('LAN');
@@ -679,20 +714,45 @@ class AppController extends ChangeNotifier {
           nearbyEndpointId: isLan ? null : endpointId,
         );
       } else {
+        existing.name = name;
         existing.via.add(medium);
         existing.connectionState = 'connected';
-        if (!isLan) existing.nearbyEndpointId = endpointId;
+        if (!isLan) {
+          existing.nearbyEndpointId = endpointId;
+        } else if (existing.nearbyEndpointId == null) {
+          existing.transport = PeerTransportType.webrtcLan;
+        }
       }
 
       // If connected via Same Wi-Fi / Hotspot LAN, also spin up WebRTC for video calls!
       if (isLan && myPeerId.compareTo(peerId) > 0) {
         webrtc.ensurePeerConnection(peerId, initiator: true);
       }
-      showToast('Connected to $name via $medium');
+      _syncRoomStateToPeer(peerId);
+      showToast('Paired with $name ($medium)');
       notifyListeners();
     };
 
     signaling.nearby.onPeerDisconnected = (peerId) {
+      final hasLan = signaling.nearby.hasLanSocket(peerId);
+      final hasNearby = signaling.nearby.hasNearbyEndpoint(peerId);
+      if (hasLan || hasNearby) {
+        final existing = peers[peerId];
+        if (existing != null) {
+          if (!hasLan) {
+            existing.via.remove('Wi-Fi / Hotspot LAN');
+            existing.transport = PeerTransportType.nearbyBluetoothWifi;
+            webrtc.closePeer(peerId);
+          }
+          if (!hasNearby) {
+            existing.via.remove('Bluetooth/Wi-Fi Direct');
+            existing.nearbyEndpointId = null;
+            existing.transport = PeerTransportType.webrtcLan;
+          }
+        }
+        notifyListeners();
+        return;
+      }
       peers.remove(peerId);
       locationPins.remove(peerId);
       if (activeChatThread == peerId) activeChatThread = 'room';
@@ -719,12 +779,13 @@ class AppController extends ChangeNotifier {
       completed,
       savedPath,
       error,
+      thread,
     ) {
       final key = 'nb:${isIncoming ? 'in' : 'out'}:$peerId:$transferId';
       final pName = peers[peerId]?.name ?? 'Nearby Peer';
       final resolvedThread = isIncoming
-          ? 'room'
-          : (_nearbyOutgoingThreads[key] ?? 'room');
+          ? ((thread != null && thread != 'room') ? peerId : 'room')
+          : (_nearbyOutgoingThreads[key] ?? thread ?? 'room');
       final item = transfers[key] ??
           FileTransferItem(
             id: key,
@@ -804,6 +865,7 @@ class AppController extends ChangeNotifier {
 
       if (mode == SignalingMode.nearby) {
         await _requestNearbyPermissions();
+        await refreshNearbyReadiness();
       }
 
       peers.clear();
@@ -880,16 +942,150 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _requestNearbyPermissions() async {
-    await [
-      Permission.bluetoothScan,
-      Permission.bluetoothAdvertise,
-      Permission.bluetoothConnect,
-      Permission.nearbyWifiDevices,
+  Future<List<Permission>> _nearbyRequiredPermissions() async {
+    final sdk = await _getAndroidSdkInt();
+    if (sdk <= 0 || sdk >= 33) {
+      return [
+        Permission.bluetoothScan,
+        Permission.bluetoothAdvertise,
+        Permission.bluetoothConnect,
+        Permission.nearbyWifiDevices,
+        Permission.locationWhenInUse,
+      ];
+    }
+    if (sdk >= 31) {
+      return [
+        Permission.bluetoothScan,
+        Permission.bluetoothAdvertise,
+        Permission.bluetoothConnect,
+        Permission.locationWhenInUse,
+      ];
+    }
+    return [
+      Permission.bluetooth,
       Permission.locationWhenInUse,
+    ];
+  }
+
+  Future<void> _requestNearbyPermissions() async {
+    final requiredPerms = await _nearbyRequiredPermissions();
+    await [
+      ...requiredPerms,
       Permission.notification,
     ].request();
   }
+
+  Future<void> refreshNearbyReadiness({bool restartIfReadyNow = false}) async {
+    if (!Platform.isAndroid) return;
+    final requiredPerms = await _nearbyRequiredPermissions();
+    bool allPerms = true;
+    bool permanentDeny = false;
+    for (final perm in requiredPerms) {
+      final st = await perm.status;
+      if (!st.isGranted) {
+        allPerms = false;
+        if (st.isPermanentlyDenied) {
+          permanentDeny = true;
+        }
+      }
+    }
+
+    bool btOn = true;
+    bool locOn = true;
+    bool wifiOn = true;
+    try {
+      final raw = await _nativeChannel
+          .invokeMethod<Map<dynamic, dynamic>>('getNearbyReadiness');
+      if (raw != null) {
+        btOn = raw['bluetoothEnabled'] == true;
+        locOn = raw['locationEnabled'] == true;
+        wifiOn = raw['wifiEnabled'] == true;
+      }
+    } catch (_) {}
+
+    final becameReady = (!nearbyBluetoothOn || !nearbyLocationOn || !nearbyPermissionsGranted) &&
+        btOn &&
+        locOn &&
+        allPerms;
+
+    nearbyBluetoothOn = btOn;
+    nearbyLocationOn = locOn;
+    nearbyWifiOn = wifiOn;
+    nearbyPermissionsGranted = allPerms;
+    nearbyPermissionPermanentlyDenied = permanentDeny;
+
+    final missing = <String>[];
+    if (!allPerms) missing.add('Nearby & Location permissions');
+    if (!btOn) missing.add('Bluetooth');
+    if (!locOn) missing.add('Location (GPS)');
+    if (!wifiOn) missing.add('Wi-Fi');
+    nearbyMissingSummary = missing.isEmpty
+        ? null
+        : 'Enable ${missing.join(' + ')} for full Bluetooth, Wi-Fi Direct & LAN discovery.';
+
+    if (restartIfReadyNow &&
+        becameReady &&
+        inRoom &&
+        signalingMode == SignalingMode.nearby) {
+      unawaited(signaling.nearby.rescan());
+    }
+    notifyListeners();
+  }
+
+  Future<void> rescanNearby({bool requestPerms = true}) async {
+    if (requestPerms) {
+      await _requestNearbyPermissions();
+    }
+    await refreshNearbyReadiness();
+    if (inRoom && signalingMode == SignalingMode.nearby) {
+      await signaling.nearby.rescan();
+      if (signaling.nearby.radioError != null) {
+        signaling.statusDetail = signaling.nearby.radioError;
+      } else {
+        signaling.statusDetail = 'Searching Bluetooth · Wi-Fi Direct · Hotspot LAN';
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> requestEnableNearbyBluetooth() async {
+    try {
+      await _nativeChannel.invokeMethod('requestEnableBluetooth');
+    } catch (_) {}
+  }
+
+  Future<void> openNearbyLocationSettings() async {
+    try {
+      await _nativeChannel.invokeMethod('openLocationSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openNearbyWifiSettings() async {
+    try {
+      await _nativeChannel.invokeMethod('openWifiSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openNearbyAppSettings() async {
+    try {
+      await _nativeChannel.invokeMethod('openAppSettings');
+    } catch (_) {}
+  }
+
+  Future<void> pairNearbyDevice(DiscoveredNearbyDevice device) =>
+      signaling.nearby.connectToDiscovered(device);
+
+  Future<void> cancelNearbyPair(DiscoveredNearbyDevice device) =>
+      signaling.nearby.cancelPendingPair(device);
+
+  Future<void> unpairNearbyDevice(DiscoveredNearbyDevice device) =>
+      signaling.nearby.disconnectDevice(device);
+
+  Future<void> acceptNearbyPairRequest(String requestId) =>
+      signaling.nearby.acceptPairRequest(requestId);
+
+  Future<void> declineNearbyPairRequest(String requestId) =>
+      signaling.nearby.declinePairRequest(requestId);
 
   Future<void> _syncCallNotification() async {
     if (!inRoom) return;
@@ -971,8 +1167,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshAudioOutputs() async {
+  Future<void> refreshAudioOutputs({bool requestBtPermission = false}) async {
     if (!Platform.isAndroid) return;
+    if (requestBtPermission) {
+      final sdk = await _getAndroidSdkInt();
+      if (sdk >= 31) {
+        try {
+          await Permission.bluetoothConnect.request();
+        } catch (_) {}
+      }
+    }
     try {
       final raw = await _nativeChannel.invokeMethod('getAudioOutputs');
       if (raw is Map) {
@@ -987,6 +1191,18 @@ class AppController extends ChangeNotifier {
 
   Future<void> setAudioOutput(AudioOutputRoute route) async {
     if (!Platform.isAndroid) return;
+    if (route == AudioOutputRoute.bluetooth) {
+      final sdk = await _getAndroidSdkInt();
+      if (sdk >= 31) {
+        final btPerm = await Permission.bluetoothConnect.request();
+        if (btPerm.isPermanentlyDenied) {
+          showPermissionSettingsPrompt(
+            'Nearby devices permission is needed to route call audio to a Bluetooth headset.',
+          );
+          return;
+        }
+      }
+    }
     try {
       final raw = await _nativeChannel.invokeMethod('setAudioOutput', {
         'route': route.id,
@@ -1249,6 +1465,21 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<bool> _sendPeerControlJson(
+    String peerId,
+    Map<String, dynamic> wire,
+  ) async {
+    if (webrtc.sendChatJson(peerId, wire)) {
+      return true;
+    }
+    if (signalingMode == SignalingMode.nearby &&
+        signaling.nearby.isPeerConnectedAny(peerId)) {
+      await signaling.nearby.sendJsonToPeer(peerId, wire);
+      return true;
+    }
+    return false;
+  }
+
   Future<void> toggleVoiceNoteRecording() async {
     if (isRecordingVoice) {
       isRecordingVoice = false;
@@ -1290,7 +1521,13 @@ class AppController extends ChangeNotifier {
 
     final micOk = await Permission.microphone.request();
     if (!micOk.isGranted) {
-      showToast('Microphone permission required for voice notes.');
+      if (micOk.isPermanentlyDenied) {
+        showPermissionSettingsPrompt(
+          'Microphone permission is permanently denied. Enable it in Settings to record voice notes.',
+        );
+      } else {
+        showToast('Microphone permission required for voice notes.');
+      }
       return;
     }
     try {
@@ -1421,7 +1658,8 @@ class AppController extends ChangeNotifier {
     );
 
     for (final peer in targets) {
-      if (peer.nearbyEndpointId != null && !webrtc.isPeerDataOpen(peer.id)) {
+      final fileDcOpen = webrtc.isPeerFileDataOpen(peer.id);
+      if (peer.nearbyEndpointId != null && !fileDcOpen) {
         // Offline Bluetooth / Wi-Fi Direct / Hotspot Native Payload Stream
         final key = 'nb:out:${peer.id}:$transferId';
         _nearbyOutgoingThreads[key] = targetThread;
@@ -1450,7 +1688,7 @@ class AppController extends ChangeNotifier {
         ));
       } else if (totalBytes <= inlineFileLimitBytes) {
         final key = 'out:${peer.id}:$transferId';
-        transfers[key] = FileTransferItem(
+        final item = FileTransferItem(
           id: key,
           transferId: transferId,
           peerId: peer.id,
@@ -1465,6 +1703,14 @@ class AppController extends ChangeNotifier {
               : TransferChannelKind.webrtcInternet,
           sourcePath: filePath,
         );
+        transfers[key] = item;
+        if (!fileDcOpen) {
+          item.status = TransferStatus.failed;
+          item.errorMessage = 'Data channel is still connecting. Tap Retry in Peers.';
+          unawaited(webrtc.retryPeerConnection(peer.id));
+          showToast('Connecting data channel to ${peer.name} — try sending again in a moment.');
+          continue;
+        }
         // Auto-inline binary stream (<= 10 MB)
         unawaited(webrtc.sendFileStreamToPeer(
           peerId: peer.id,
@@ -1477,8 +1723,11 @@ class AppController extends ChangeNotifier {
         ));
       } else {
         // Large file (> 10 MB) WebRTC offer handshake matching HTML protocol
+        if (!fileDcOpen) {
+          unawaited(webrtc.retryPeerConnection(peer.id));
+        }
         final key = 'out:${peer.id}:$transferId';
-        transfers[key] = FileTransferItem(
+        final item = FileTransferItem(
           id: key,
           transferId: transferId,
           peerId: peer.id,
@@ -1496,6 +1745,7 @@ class AppController extends ChangeNotifier {
           canResume: true,
           peerSupportsResume: peer.supportsResume,
         );
+        transfers[key] = item;
         final meta = (
           filePath: filePath,
           fileName: fileName,
@@ -1505,7 +1755,7 @@ class AppController extends ChangeNotifier {
         );
         _pendingOutgoingFileOffers['${peer.id}:$transferId'] = meta;
         _resumableOutgoingMeta['${peer.id}:$transferId'] = meta;
-        webrtc.sendChatJson(peer.id, {
+        final sentOffer = await _sendPeerControlJson(peer.id, {
           'type': 'file-offer',
           'transferId': transferId,
           'fileName': fileName,
@@ -1514,6 +1764,12 @@ class AppController extends ChangeNotifier {
           'scope': scope,
           'resumable': true,
         });
+        if (!sentOffer) {
+          _pendingOutgoingFileOffers.remove('${peer.id}:$transferId');
+          item.status = TransferStatus.failed;
+          item.errorMessage = 'Peer data channel not connected yet';
+          showToast('${peer.name} is still connecting — tap Retry in Peers.');
+        }
       }
     }
     notifyListeners();
@@ -1543,7 +1799,14 @@ class AppController extends ChangeNotifier {
     PendingFileOffer offer, {
     bool resumeFromCache = true,
   }) async {
-    incomingFileOffers.remove(offer);
+    if (offer.channelKind != TransferChannelKind.nearbyOffline &&
+        !webrtc.isPeerFileDataOpen(offer.peerId)) {
+      unawaited(webrtc.retryPeerConnection(offer.peerId));
+      showToast(
+        'Reconnecting file channel to ${offer.peerName} — tap Accept again in a moment.',
+      );
+      return;
+    }
     final offset = (resumeFromCache &&
             offer.peerSupportsResume &&
             offer.existingPartialBytes > 0 &&
@@ -1563,6 +1826,19 @@ class AppController extends ChangeNotifier {
       inline: false,
       resumeFromOffset: offset,
     );
+    final sentAccept = await _sendPeerControlJson(offer.peerId, {
+      'type': 'file-accept',
+      'transferId': offer.transferId,
+      'streamId': streamId,
+      'window': WebRtcService.maxUnackedWindow,
+      if (offset > 0) 'offset': offset,
+    });
+    if (!sentAccept) {
+      await webrtc.cancelIncomingTransfer(offer.peerId, offer.transferId);
+      showToast('Could not reach ${offer.peerName}. Check connection and retry.');
+      return;
+    }
+    incomingFileOffers.remove(offer);
     final key = 'in:${offer.peerId}:${offer.transferId}';
     transfers[key] = FileTransferItem(
       id: key,
@@ -1583,20 +1859,14 @@ class AppController extends ChangeNotifier {
       canResume: offer.peerSupportsResume,
       peerSupportsResume: offer.peerSupportsResume,
     );
-    webrtc.sendChatJson(offer.peerId, {
-      'type': 'file-accept',
-      'transferId': offer.transferId,
-      'streamId': streamId,
-      'window': WebRtcService.maxUnackedWindow,
-      if (offset > 0) 'offset': offset,
-    });
     notifyListeners();
   }
 
   Future<void> resumeFailedTransfer(FileTransferItem item) async {
     if (item.direction != TransferDirection.receiving || !item.canResume) return;
-    if (!webrtc.isPeerDataOpen(item.peerId)) {
-      showToast('Peer must be connected to resume transfer.');
+    if (!webrtc.isPeerFileDataOpen(item.peerId)) {
+      unawaited(webrtc.retryPeerConnection(item.peerId));
+      showToast('Peer data channel is reconnecting — try Resume again in a moment.');
       return;
     }
     final cand = await webrtc.getPartialResumeCandidate(
@@ -1615,13 +1885,7 @@ class AppController extends ChangeNotifier {
       inline: false,
       resumeFromOffset: offset,
     );
-    item.status = TransferStatus.transferring;
-    item.transferredBytes = offset;
-    item.errorMessage = null;
-    item.partialPath = cand?.partialPath;
-    notifyListeners();
-
-    webrtc.sendChatJson(item.peerId, {
+    final sentResume = await _sendPeerControlJson(item.peerId, {
       'type': 'file-resume-request',
       'transferId': item.transferId,
       'fileName': item.fileName,
@@ -1630,25 +1894,35 @@ class AppController extends ChangeNotifier {
       'window': WebRtcService.maxUnackedWindow,
       'offset': offset,
     });
+    if (!sentResume) {
+      await webrtc.cancelIncomingTransfer(item.peerId, item.transferId);
+      showToast('Peer disconnected before resume could start.');
+      return;
+    }
+    item.status = TransferStatus.transferring;
+    item.transferredBytes = offset;
+    item.errorMessage = null;
+    item.partialPath = cand?.partialPath;
+    notifyListeners();
   }
 
   void declineIncomingFileOffer(PendingFileOffer offer) {
     incomingFileOffers.remove(offer);
     unawaited(webrtc.deletePartialFor(offer.peerId, offer.fileName, offer.size));
-    webrtc.sendChatJson(offer.peerId, {
+    unawaited(_sendPeerControlJson(offer.peerId, {
       'type': 'file-decline',
       'transferId': offer.transferId,
-    });
+    }));
     notifyListeners();
   }
 
   void cancelOutgoingFileOffer(FileTransferItem item) {
     _pendingOutgoingFileOffers.remove('${item.peerId}:${item.transferId}');
     _resumableOutgoingMeta.remove('${item.peerId}:${item.transferId}');
-    webrtc.sendChatJson(item.peerId, {
+    unawaited(_sendPeerControlJson(item.peerId, {
       'type': 'file-offer-cancel',
       'transferId': item.transferId,
-    });
+    }));
     unawaited(_maybeDeleteCompletedStagingFile(item.sourcePath));
     transfers.remove(item.id);
     notifyListeners();
@@ -1700,26 +1974,69 @@ class AppController extends ChangeNotifier {
         'screen': webrtc.isScreenSharing,
       };
 
+  Future<void> _syncInitialCallAudioRoute({required bool video}) async {
+    if (!Platform.isAndroid) return;
+    await refreshAudioOutputs();
+    if (bluetoothAvailable) {
+      await setAudioOutput(AudioOutputRoute.bluetooth);
+    } else if (wiredHeadsetAvailable) {
+      await setAudioOutput(AudioOutputRoute.earpiece);
+    } else if (video) {
+      await setAudioOutput(AudioOutputRoute.speaker);
+    } else {
+      await setAudioOutput(AudioOutputRoute.earpiece);
+    }
+  }
+
   Future<void> startCall({required bool video}) async {
+    if (signalingMode == SignalingMode.nearby &&
+        peers.isNotEmpty &&
+        peers.values
+            .every((p) => p.transport == PeerTransportType.nearbyBluetoothWifi)) {
+      showToast(
+        'Voice & video calls need Same Wi-Fi / Hotspot LAN or Internet. Bluetooth Nearby supports chat & files.',
+      );
+      return;
+    }
+
+    final sdk = await _getAndroidSdkInt();
     final perms = await [
       Permission.microphone,
       if (video) Permission.camera,
+      if (Platform.isAndroid && sdk >= 31) Permission.bluetoothConnect,
     ].request();
-    if (perms[Permission.microphone]?.isGranted != true) {
-      showToast('Microphone permission is required for calls.');
+    final micStatus = perms[Permission.microphone];
+    if (micStatus?.isGranted != true) {
+      if (micStatus?.isPermanentlyDenied == true) {
+        showPermissionSettingsPrompt(
+          'Microphone permission is permanently denied. Enable it in Settings to start calls.',
+        );
+      } else {
+        showToast('Microphone permission is required for calls.');
+      }
       return;
     }
     bool effectiveVideo = video;
-    if (video && perms[Permission.camera]?.isGranted != true) {
+    final camStatus = perms[Permission.camera];
+    if (video && camStatus?.isGranted != true) {
       effectiveVideo = false;
-      showToast('Camera permission denied — starting voice-only call.');
+      if (camStatus?.isPermanentlyDenied == true) {
+        showPermissionSettingsPrompt(
+          'Camera permission is denied permanently — starting voice-only call. Enable Camera in Settings anytime.',
+        );
+      } else {
+        showToast('Camera permission denied — starting voice-only call.');
+      }
     }
+
+    await refreshAudioOutputs();
 
     try {
       await webrtc.startLocalMedia(
         video: effectiveVideo,
         quality: videoQuality,
-        forceSpeaker: effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
+        forceSpeaker:
+            effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
       );
     } catch (e) {
       showToast('Could not start camera/microphone: $e');
@@ -1728,8 +2045,8 @@ class AppController extends ChangeNotifier {
     inCall = true;
     callWithVideo = effectiveVideo;
     callStartedAt = DateTime.now();
+    unawaited(_syncInitialCallAudioRoute(video: effectiveVideo));
     unawaited(_syncCallNotification());
-    unawaited(refreshAudioOutputs());
     _startCallStatsTimer();
 
     for (final pid in peers.keys) {
@@ -1750,12 +2067,21 @@ class AppController extends ChangeNotifier {
     _callRingTimer?.cancel();
     incomingCall = null;
 
+    final sdk = await _getAndroidSdkInt();
     final perms = await [
       Permission.microphone,
       if (inv.video) Permission.camera,
+      if (Platform.isAndroid && sdk >= 31) Permission.bluetoothConnect,
     ].request();
-    if (perms[Permission.microphone]?.isGranted != true) {
-      showToast('Microphone permission is required to answer calls.');
+    final micStatus = perms[Permission.microphone];
+    if (micStatus?.isGranted != true) {
+      if (micStatus?.isPermanentlyDenied == true) {
+        showPermissionSettingsPrompt(
+          'Microphone permission is permanently denied. Enable it in Settings to answer calls.',
+        );
+      } else {
+        showToast('Microphone permission is required to answer calls.');
+      }
       _dispatchAppPayload(inv.peerId, {
         'type': 'call-end',
         'senderId': myPeerId,
@@ -1764,16 +2090,26 @@ class AppController extends ChangeNotifier {
       return;
     }
     bool effectiveVideo = inv.video;
-    if (inv.video && perms[Permission.camera]?.isGranted != true) {
+    final camStatus = perms[Permission.camera];
+    if (inv.video && camStatus?.isGranted != true) {
       effectiveVideo = false;
-      showToast('Camera permission denied — joining with voice only.');
+      if (camStatus?.isPermanentlyDenied == true) {
+        showPermissionSettingsPrompt(
+          'Camera permission is denied permanently — joining with voice only.',
+        );
+      } else {
+        showToast('Camera permission denied — joining with voice only.');
+      }
     }
+
+    await refreshAudioOutputs();
 
     try {
       await webrtc.startLocalMedia(
         video: effectiveVideo,
         quality: videoQuality,
-        forceSpeaker: effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
+        forceSpeaker:
+            effectiveVideo && !bluetoothAvailable && !wiredHeadsetAvailable,
       );
     } catch (e) {
       showToast('Could not access microphone/camera: $e');
@@ -1788,8 +2124,8 @@ class AppController extends ChangeNotifier {
     callWithVideo = effectiveVideo;
     callStartedAt = DateTime.now();
     peers[inv.peerId]?.inCall = true;
+    unawaited(_syncInitialCallAudioRoute(video: effectiveVideo));
     unawaited(_syncCallNotification());
-    unawaited(refreshAudioOutputs());
     _startCallStatsTimer();
 
     _dispatchAppPayload(inv.peerId, {
@@ -1828,6 +2164,10 @@ class AppController extends ChangeNotifier {
     callWithVideo = false;
     callStartedAt = null;
     isInPipMode = false;
+    audioOutputRoute = AudioOutputRoute.speaker;
+    bluetoothAvailable = false;
+    bluetoothDeviceName = null;
+    wiredHeadsetAvailable = false;
     for (final p in peers.values) {
       p.inCall = false;
       p.micMuted = false;
@@ -1858,12 +2198,29 @@ class AppController extends ChangeNotifier {
     if (!hasVideo) {
       final camPerm = await Permission.camera.request();
       if (!camPerm.isGranted) {
-        showToast('Camera permission is required for video.');
+        if (camPerm.isPermanentlyDenied) {
+          showPermissionSettingsPrompt(
+            'Camera permission is permanently denied. Enable it in Settings to turn on video.',
+          );
+        } else {
+          showToast('Camera permission is required for video.');
+        }
         return;
       }
     }
+    final wasVideo = callWithVideo;
     final active = await webrtc.toggleCamOrEnableVideo(quality: videoQuality);
-    if (active) callWithVideo = true;
+    if (active) {
+      callWithVideo = true;
+      if (!wasVideo) {
+        await refreshAudioOutputs();
+        if (!bluetoothAvailable &&
+            !wiredHeadsetAvailable &&
+            audioOutputRoute == AudioOutputRoute.earpiece) {
+          await setAudioOutput(AudioOutputRoute.speaker);
+        }
+      }
+    }
     webrtc.broadcastChatJson({
       'type': 'media-state',
       ..._localMediaStatePayload(),
@@ -1922,17 +2279,40 @@ class AppController extends ChangeNotifier {
   // =========================================================================
 
   Future<void> startLocationSharing() async {
-    final perm = await Geolocator.requestPermission();
-    if (perm == LocationPermission.denied ||
-        perm == LocationPermission.deniedForever) {
-      showToast('Location permission required.');
+    locationServiceDisabled = false;
+    locationPermissionPermanentlyDenied = false;
+
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      locationServiceDisabled = true;
+      showToast('Turn on your phone Location (GPS) toggle first.');
+      notifyListeners();
       return;
     }
+
+    var perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.deniedForever) {
+      locationPermissionPermanentlyDenied = true;
+      showPermissionSettingsPrompt(
+        'Location permission is permanently denied. Enable it in Settings to share live GPS.',
+      );
+      notifyListeners();
+      return;
+    }
+    if (perm == LocationPermission.denied) {
+      showToast('Location permission required.');
+      notifyListeners();
+      return;
+    }
+
     locationConsentGiven = true;
     sharingLocation = true;
     await _savePrefs();
     unawaited(_syncCallNotification());
-    await _pushCurrentLocation();
+    await _pushCurrentLocation(showErrors: true);
     if (!sharingLocation || !inRoom || _disposed) return;
     _locationTimer?.cancel();
     _locationTimer = Timer.periodic(
@@ -1942,11 +2322,28 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _pushCurrentLocation() async {
+  Future<void> _pushCurrentLocation({bool showErrors = false}) async {
     try {
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      );
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        locationServiceDisabled = true;
+        showToast('Phone Location (GPS) was turned off — live sharing paused.');
+        stopLocationSharing();
+        return;
+      }
+      locationServiceDisabled = false;
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 12),
+          ),
+        );
+      } on TimeoutException {
+        pos = await Geolocator.getLastKnownPosition();
+        if (pos == null) rethrow;
+      }
       if (!sharingLocation || !inRoom || _disposed) return;
       final now = DateTime.now();
       locationPins[myPeerId] = LocationPin(
@@ -1966,7 +2363,15 @@ class AppController extends ChangeNotifier {
         'ts': now.millisecondsSinceEpoch,
       });
       notifyListeners();
-    } catch (_) {}
+    } on LocationServiceDisabledException {
+      locationServiceDisabled = true;
+      showToast('Turn on your phone Location (GPS) toggle.');
+      stopLocationSharing();
+    } catch (_) {
+      if (showErrors) {
+        showToast('Waiting for GPS fix — move near a window or check Location.');
+      }
+    }
   }
 
   void setLocationInterval(int seconds) {
@@ -2655,14 +3060,14 @@ class AppController extends ChangeNotifier {
             totalBytes: size,
             inline: true,
           );
-          webrtc.sendChatJson(peerId, {
+          await _sendPeerControlJson(peerId, {
             'type': 'file-bin-ready',
             'transferId': tid,
             'streamId': streamId,
             'window': WebRtcService.maxUnackedWindow,
           });
         } catch (_) {
-          webrtc.sendChatJson(peerId, {
+          await _sendPeerControlJson(peerId, {
             'type': 'file-cancel',
             'transferId': tid,
             'role': 'receiver',
@@ -2787,7 +3192,7 @@ class AppController extends ChangeNotifier {
             startOffset: offset,
           ));
         } else {
-          webrtc.sendChatJson(peerId, {
+          await _sendPeerControlJson(peerId, {
             'type': 'file-cancel',
             'transferId': tid,
             'role': 'sender',
@@ -3232,7 +3637,13 @@ class AppController extends ChangeNotifier {
       if (sdk > 0 && sdk < 29) {
         final perm = await Permission.storage.request();
         if (!perm.isGranted) {
-          showToast('Storage permission is required to save into Downloads.');
+          if (perm.isPermanentlyDenied) {
+            showPermissionSettingsPrompt(
+              'Storage permission is permanently denied. Enable it in Settings to save files to Downloads.',
+            );
+          } else {
+            showToast('Storage permission is required to save into Downloads.');
+          }
           return false;
         }
       }
@@ -3283,7 +3694,13 @@ class AppController extends ChangeNotifier {
         if (sdk > 0 && sdk < 29) {
           final perm = await Permission.storage.request();
           if (!perm.isGranted) {
-            showToast('Storage permission is required to save into Downloads.');
+            if (perm.isPermanentlyDenied) {
+              showPermissionSettingsPrompt(
+                'Storage permission is permanently denied. Enable it in Settings to save files to Downloads.',
+              );
+            } else {
+              showToast('Storage permission is required to save into Downloads.');
+            }
             return;
           }
         }

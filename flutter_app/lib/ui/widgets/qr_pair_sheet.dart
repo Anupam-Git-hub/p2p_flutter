@@ -23,6 +23,7 @@ class _QrPairSheetState extends State<QrPairSheet> {
   String? _pendingPeerId;
   bool _scanning = false;
   bool _busy = false;
+  bool _cameraPermDeniedPermanent = false;
   String _status = '';
 
   @override
@@ -198,13 +199,28 @@ class _QrPairSheetState extends State<QrPairSheet> {
                       }
                       final perm = await Permission.camera.request();
                       if (!perm.isGranted) {
+                        if (perm.isPermanentlyDenied) {
+                          widget.controller.showPermissionSettingsPrompt(
+                            'Camera permission is permanently denied. Enable it in Settings to scan QR codes.',
+                          );
+                        }
                         if (mounted) {
-                          setState(() => _status =
-                              'Camera permission is required to scan QR codes.');
+                          setState(() {
+                            _cameraPermDeniedPermanent =
+                                perm.isPermanentlyDenied;
+                            _status = perm.isPermanentlyDenied
+                                ? 'Camera permission is permanently denied. Enable Camera access in App Settings.'
+                                : 'Camera permission is required to scan QR codes.';
+                          });
                         }
                         return;
                       }
-                      if (mounted) setState(() => _scanning = true);
+                      if (mounted) {
+                        setState(() {
+                          _cameraPermDeniedPermanent = false;
+                          _scanning = true;
+                        });
+                      }
                     },
                     icon: Icon(_scanning ? Icons.stop : Icons.qr_code_scanner),
                     label: Text(_scanning ? 'Close Scanner' : 'Scan Peer QR'),
@@ -286,6 +302,17 @@ class _QrPairSheetState extends State<QrPairSheet> {
             if (_status.isNotEmpty) ...[
               const SizedBox(height: 12),
               Text(_status, style: const TextStyle(fontWeight: FontWeight.w500)),
+              if (_cameraPermDeniedPermanent) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    widget.controller.openDeviceAppSettings();
+                  },
+                  icon: const Icon(Icons.settings_outlined, size: 17),
+                  label: const Text('Open App Settings'),
+                ),
+              ],
             ],
           ],
         ),

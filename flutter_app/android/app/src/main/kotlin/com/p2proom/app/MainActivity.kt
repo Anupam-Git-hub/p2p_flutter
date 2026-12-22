@@ -1,17 +1,23 @@
 package com.p2proom.app
 
+import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.location.LocationManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -20,7 +26,9 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Rational
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.location.LocationManagerCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -39,6 +47,7 @@ class MainActivity : FlutterActivity() {
     private var activeAudioRoute: String = "speaker"
     private var lastCallMuted: Boolean = false
     private var lastInCall: Boolean = false
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private fun extractLink(intent: Intent?): String? {
         if (intent == null) return null
@@ -247,6 +256,25 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(false) }
                         }
                     }.start()
+                }
+                "getNearbyReadiness" -> {
+                    result.success(queryNearbyReadiness())
+                }
+                "requestEnableBluetooth" -> {
+                    result.success(launchEnableBluetooth())
+                }
+                "openLocationSettings" -> {
+                    result.success(launchLocationSettings())
+                }
+                "openWifiSettings" -> {
+                    result.success(launchWifiSettings())
+                }
+                "openAppSettings" -> {
+                    result.success(launchAppDetailsSettings())
+                }
+                "setWifiMulticastLock" -> {
+                    val enable = call.argument<Boolean>("enabled") ?: false
+                    result.success(toggleMulticastLock(enable))
                 }
                 "saveToDownloads" -> {
                     val srcPath = call.argument<String>("path")
@@ -534,7 +562,28 @@ class MainActivity : FlutterActivity() {
                         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
                         else -> "earpiece"
                     }
+                } else {
+                    @Suppress("DEPRECATION")
+                    activeAudioRoute = when {
+                        am.isBluetoothScoOn -> "bluetooth"
+                        am.isSpeakerphoneOn -> "speaker"
+                        else -> "earpiece"
+                    }
                 }
+            } else {
+                @Suppress("DEPRECATION")
+                activeAudioRoute = when {
+                    am.isBluetoothScoOn -> "bluetooth"
+                    am.isSpeakerphoneOn -> "speaker"
+                    else -> "earpiece"
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            activeAudioRoute = when {
+                am.isBluetoothScoOn -> "bluetooth"
+                am.isSpeakerphoneOn -> "speaker"
+                else -> "earpiece"
             }
         }
 
@@ -793,18 +842,31 @@ class MainActivity : FlutterActivity() {
 
     private fun getShareableContentUri(srcFile: File, cleanName: String): Pair<Uri, File?> {
         val authority = "$packageName.p2pfileprovider"
+        val openCacheRoot = File(cacheDir, "open_cache")
         val maxStageBytes = 150L * 1024L * 1024L
         if (srcFile.length() > maxStageBytes && !cleanName.lowercase().endsWith(".apk")) {
             try {
-                return Pair(FileProvider.getUriForFile(this, authority, srcFile), null)
+                return Pair(FileProvider.getUriForFile(this, authority, srcFile, cleanName), null)
             } catch (_: Throwable) {
+                try {
+                    return Pair(FileProvider.getUriForFile(this, authority, srcFile), null)
+                } catch (_: Throwable) {
+                }
             }
         }
-        val openCacheRoot = File(cacheDir, "open_cache")
         if (!openCacheRoot.exists()) openCacheRoot.mkdirs()
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("${srcFile.absolutePath}:${srcFile.length()}:${srcFile.lastModified()}".toByteArray(Charsets.UTF_8))
         val key = digest.take(12).joinToString("") { "%02x".format(it) }
+        // Prune older open_cache entries so opening multiple files doesn't accumulate disk copies
+        try {
+            openCacheRoot.listFiles()?.forEach { child ->
+                if (child.name != key) {
+                    child.deleteRecursively()
+                }
+            }
+        } catch (_: Throwable) {
+        }
         val keyDir = File(openCacheRoot, key)
         if (!keyDir.exists()) keyDir.mkdirs()
         val stagedFile = File(keyDir, cleanName)
@@ -913,6 +975,122 @@ class MainActivity : FlutterActivity() {
         return dest.name
     }
 
+    private fun queryNearbyReadiness(): HashMap<String, Any?> {
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val btAdapter = btManager?.adapter
+        val btSupported = btAdapter != null
+        val btEnabled = try {
+            btAdapter?.isEnabled == true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val locManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locEnabled = if (locManager != null) {
+            try {
+                LocationManagerCompat.isLocationEnabled(locManager)
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            false
+        }
+
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiEnabled = try {
+            wifiManager?.isWifiEnabled == true
+        } catch (_: Throwable) {
+            false
+        }
+
+        return hashMapOf(
+            "bluetoothSupported" to btSupported,
+            "bluetoothEnabled" to btEnabled,
+            "locationEnabled" to locEnabled,
+            "wifiEnabled" to wifiEnabled,
+            "sdkInt" to Build.VERSION.SDK_INT
+        )
+    }
+
+    private fun launchEnableBluetooth(): Boolean {
+        return try {
+            val hasConnect = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.BLUETOOTH_CONNECT
+                ) == PackageManager.PERMISSION_GRANTED
+            if (hasConnect) {
+                val intent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                startActivity(intent)
+                true
+            } else {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                true
+            }
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun launchLocationSettings(): Boolean {
+        return try {
+            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun launchWifiSettings(): Boolean {
+        return try {
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun launchAppDetailsSettings(): Boolean {
+        return try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun toggleMulticastLock(enable: Boolean): Boolean {
+        return try {
+            if (enable) {
+                if (multicastLock == null) {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    multicastLock = wm?.createMulticastLock("p2proom_lan_discovery")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (multicastLock?.isHeld == false) {
+                    multicastLock?.acquire()
+                }
+            } else {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock?.release()
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -920,5 +1098,10 @@ class MainActivity : FlutterActivity() {
         if (!link.isNullOrBlank()) {
             methodChannel?.invokeMethod("onDeepLink", link)
         }
+    }
+
+    override fun onDestroy() {
+        toggleMulticastLock(false)
+        super.onDestroy()
     }
 }

@@ -614,7 +614,7 @@ class _CallTabState extends State<CallTab> {
     BuildContext context,
     AppController c,
   ) async {
-    await c.refreshAudioOutputs();
+    await c.refreshAudioOutputs(requestBtPermission: true);
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
       context: context,

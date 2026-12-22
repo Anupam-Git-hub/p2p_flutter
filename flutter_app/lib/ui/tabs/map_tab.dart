@@ -136,7 +136,9 @@ class _MapTabState extends State<MapTab> {
       if (ok != true) return;
     }
     await c.startLocationSharing();
-    _fitPins();
+    if (c.sharingLocation) {
+      _fitPins();
+    }
   }
 
   @override
@@ -881,9 +883,11 @@ class _MapTabState extends State<MapTab> {
                           c.sharingLocation
                               ? 'Sharing every ${c.locationIntervalSec}s'
                                   '${selfPin != null && selfPin.accuracy > 0 ? ' · ±${selfPin.accuracy.round()} m' : ''}'
-                              : (pins.isEmpty && meetup == null
-                                  ? 'Long-press map or tap Meet pin'
-                                  : '${pins.length} live pin${pins.length == 1 ? '' : 's'}'),
+                              : (c.locationServiceDisabled
+                                  ? 'Device GPS / Location is turned off'
+                                  : (pins.isEmpty && meetup == null
+                                      ? 'Long-press map or tap Meet pin'
+                                      : '${pins.length} live pin${pins.length == 1 ? '' : 's'}')),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -892,6 +896,31 @@ class _MapTabState extends State<MapTab> {
                           ),
                         ),
                       ),
+                      if (!c.sharingLocation && c.locationServiceDisabled) ...[
+                        const SizedBox(width: 8),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: c.openNearbyLocationSettings,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.danger.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'Enable GPS',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.danger,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

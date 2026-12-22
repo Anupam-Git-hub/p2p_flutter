@@ -138,7 +138,6 @@ class _FileShareTabState extends State<FileShareTab> {
     final muted = isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
 
     final isNearby = c.signalingMode == SignalingMode.nearby;
-    final nearbyDevices = c.signaling.nearby.discovered.values.toList();
     final transferList = c.transfers.values.toList().reversed.toList();
     final effectiveTarget =
         (_targetPeerOrRoom != 'room' && c.peers.containsKey(_targetPeerOrRoom))
@@ -179,118 +178,324 @@ class _FileShareTabState extends State<FileShareTab> {
 
         // Nearby Radar (when in Nearby mode)
         if (isNearby) ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          Builder(
+            builder: (context) {
+              final nb = c.signaling.nearby;
+              final sortedDevices = nb.sortedDiscovered;
+              final btOk = nb.isAdvertising || nb.isDiscovering;
+              final needsAction = !c.nearbyPermissionsGranted ||
+                  !c.nearbyBluetoothOn ||
+                  !c.nearbyLocationOn ||
+                  !c.nearbyWifiOn ||
+                  nb.radioError != null;
+
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.radar, size: 17, color: streamTone),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Nearby devices',
-                          style: AppTheme.headingStyle(context, fontSize: 15),
-                        ),
-                      ),
-                      Text(
-                        '${nearbyDevices.length} found',
-                        style: AppTheme.monoStyle(
-                          context,
-                          fontSize: 11.5,
-                          color: muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (nearbyDevices.isEmpty)
-                    Text(
-                      'Scanning nearby phones over Bluetooth, Wi-Fi Direct & Mobile Hotspot. Open Nearby mode on the receiving phone.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.4,
-                        color: muted,
-                      ),
-                    )
-                  else
-                    for (var i = 0; i < nearbyDevices.length; i++) ...[
-                      if (i > 0)
-                        Divider(height: 16, thickness: 1, color: hairline),
                       Row(
                         children: [
-                          Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: AppTheme.accent.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              nearbyDevices[i].isLanPeer
-                                  ? Icons.wifi
-                                  : Icons.bluetooth,
-                              size: 18,
-                              color: AppTheme.accentText(isDark),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
+                          if (nb.isSearching)
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: streamTone,
+                              ),
+                            )
+                          else
+                            Icon(Icons.radar, size: 17, color: streamTone),
+                          const SizedBox(width: 9),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  nearbyDevices[i].displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13.5,
+                                  nb.isSearching
+                                      ? 'Searching nearby devices…'
+                                      : 'Nearby Radar',
+                                  style: AppTheme.headingStyle(
+                                    context,
+                                    fontSize: 15,
                                   ),
                                 ),
                                 Text(
-                                  nearbyDevices[i].mediumLabel,
-                                  style: TextStyle(fontSize: 12, color: muted),
+                                  '${sortedDevices.length} available · ${c.peers.length} paired',
+                                  style: AppTheme.monoStyle(
+                                    context,
+                                    fontSize: 11.2,
+                                    color: muted,
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          if (nearbyDevices[i].connected)
-                            Text(
-                              'Connected',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.accentText(isDark),
+                          OutlinedButton.icon(
+                            onPressed: () => c.rescanNearby(),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
                               ),
-                            )
-                          else
-                            FilledButton(
-                              onPressed: nearbyDevices[i].connecting
-                                  ? null
-                                  : () => c.signaling.nearby
-                                      .connectToDiscovered(nearbyDevices[i]),
-                              style: FilledButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 8,
-                                ),
-                              ),
-                              child: Text(
-                                nearbyDevices[i].connecting
-                                    ? 'Pairing…'
-                                    : 'Connect',
-                              ),
+                              minimumSize: const Size(0, 34),
                             ),
+                            icon: const Icon(Icons.refresh_rounded, size: 15),
+                            label: const Text('Rescan'),
+                          ),
                         ],
                       ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          _RadarChip(
+                            label: btOk
+                                ? 'Bluetooth · Wi-Fi Direct ON'
+                                : 'Bluetooth · Wi-Fi Direct OFF',
+                            ok: btOk,
+                          ),
+                          _RadarChip(
+                            label: nb.isLanListening
+                                ? 'Wi-Fi / Hotspot LAN Ready'
+                                : 'LAN Socket Off',
+                            ok: nb.isLanListening,
+                          ),
+                        ],
+                      ),
+                      if (needsAction) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              AppTheme.radiusControl,
+                            ),
+                            color: AppTheme.danger.withValues(alpha: 0.08),
+                            border: Border.all(
+                              color: AppTheme.danger.withValues(alpha: 0.28),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                c.nearbyMissingSummary ??
+                                    nb.radioError ??
+                                    'Bluetooth or Location is off — only same-Wi-Fi/Hotspot devices will appear.',
+                                style: const TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  if (!c.nearbyPermissionsGranted)
+                                    FilledButton.tonal(
+                                      onPressed: c.nearbyPermissionPermanentlyDenied
+                                          ? c.openNearbyAppSettings
+                                          : () => c.rescanNearby(
+                                                requestPerms: true,
+                                              ),
+                                      child: Text(
+                                        c.nearbyPermissionPermanentlyDenied
+                                            ? 'Open App Settings'
+                                            : 'Allow Permissions',
+                                      ),
+                                    ),
+                                  if (!c.nearbyBluetoothOn)
+                                    FilledButton.tonal(
+                                      onPressed: c.requestEnableNearbyBluetooth,
+                                      child: const Text('Turn on Bluetooth'),
+                                    ),
+                                  if (!c.nearbyLocationOn)
+                                    FilledButton.tonal(
+                                      onPressed: c.openNearbyLocationSettings,
+                                      child: const Text('Turn on Location'),
+                                    ),
+                                  if (!c.nearbyWifiOn)
+                                    FilledButton.tonal(
+                                      onPressed: c.openNearbyWifiSettings,
+                                      child: const Text('Turn on Wi-Fi'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      if (sortedDevices.isEmpty)
+                        Text(
+                          'Open Offline Nearby on another phone nearby. Available devices will appear here so you can tap Pair and accept.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: muted,
+                          ),
+                        )
+                      else
+                        for (var i = 0; i < sortedDevices.length; i++) ...[
+                          if (i > 0)
+                            Divider(height: 16, thickness: 1, color: hairline),
+                          Builder(
+                            builder: (_) {
+                              final dev = sortedDevices[i];
+                              final hasIncomingFromPeer = nb.incomingPairRequests
+                                  .containsKey(dev.endpointId);
+                              final otherRoom = dev.roomTag.isNotEmpty &&
+                                  dev.roomTag != c.roomName;
+
+                              return Row(
+                                children: [
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      color: (dev.connected
+                                              ? AppTheme.accent
+                                              : streamTone)
+                                          .withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Icon(
+                                      dev.isLanPeer
+                                          ? Icons.wifi_tethering_rounded
+                                          : Icons.bluetooth_searching_rounded,
+                                      size: 18,
+                                      color: dev.connected
+                                          ? AppTheme.accentText(isDark)
+                                          : streamTone,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                dev.displayName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w600,
+                                                  fontSize: 13.5,
+                                                ),
+                                              ),
+                                            ),
+                                            if (otherRoom) ...[
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                  color: Colors.amber
+                                                      .withValues(alpha: 0.14),
+                                                ),
+                                                child: Text(
+                                                  dev.roomTag,
+                                                  style: AppTheme.monoStyle(
+                                                    context,
+                                                    fontSize: 10,
+                                                    color: isDark
+                                                        ? const Color(0xFFFBBF24)
+                                                        : const Color(0xFFB45309),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        Text(
+                                          dev.connecting
+                                              ? 'Waiting for ${dev.displayName} to accept…'
+                                              : (dev.lastError ??
+                                                  dev.mediumLabel),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: dev.lastError != null
+                                                ? AppTheme.danger
+                                                : muted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (dev.connected) ...[
+                                    Text(
+                                      'Paired',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.accentText(isDark),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    TextButton(
+                                      onPressed: () => c.unpairNearbyDevice(dev),
+                                      child: const Text('Unpair'),
+                                    ),
+                                  ] else if (hasIncomingFromPeer)
+                                    FilledButton(
+                                      onPressed: () => c.acceptNearbyPairRequest(
+                                        dev.endpointId,
+                                      ),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: AppTheme.accent,
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 8,
+                                        ),
+                                      ),
+                                      child: const Text('Accept'),
+                                    )
+                                  else if (dev.connecting)
+                                    TextButton(
+                                      onPressed: () => c.cancelNearbyPair(dev),
+                                      child: const Text('Cancel'),
+                                    )
+                                  else
+                                    FilledButton(
+                                      onPressed: () => c.pairNearbyDevice(dev),
+                                      style: FilledButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 8,
+                                        ),
+                                      ),
+                                      child: const Text('Pair'),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
                     ],
-                ],
-              ),
-            ),
+                  ),
+                ),
+              );
+            },
           ),
           const SizedBox(height: 14),
         ],
@@ -796,6 +1001,45 @@ class _FileShareTabState extends State<FileShareTab> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _RadarChip extends StatelessWidget {
+  final String label;
+  final bool ok;
+  const _RadarChip({required this.label, required this.ok});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final color = ok ? AppTheme.accentText(isDark) : AppTheme.danger;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: color.withValues(alpha: 0.10),
+        border: Border.all(color: color.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -844,7 +844,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
         const SizedBox(height: 20),
 
         FilledButton(
-          onPressed: c.connecting ? null : () => _enter(initialTab: 1),
+          onPressed: c.connecting
+              ? null
+              : () => _enter(
+                    initialTab: _selectedMode == SignalingMode.nearby ? 0 : 1,
+                  ),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(48),
             shape: RoundedRectangleBorder(
